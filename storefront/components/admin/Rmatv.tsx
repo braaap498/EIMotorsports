@@ -6,6 +6,7 @@ import { Badge, Notice, btnCls, btn2Cls, inputCls } from "./ui";
 import { parseDelimited } from "./rmatvCsv";
 import RmatvCatalog from "./RmatvCatalog";
 import RmatvLinks from "./RmatvLinks";
+import RmatvProducts from "./RmatvProducts";
 import RmatvSftp, { SFTP_SOURCE_LABELS } from "./RmatvSftp";
 
 // Rocky Mountain ATV/MC: its catalog (read from a file you upload) and the tools around it. Owners and admins only.
@@ -250,7 +251,7 @@ function RmatvImport({ runs, onChanged }: { runs: Run[]; onChanged: () => void }
 
 /* --------------------------------------------------------------------- page */
 
-type Tab = "catalog" | "import";
+type Tab = "catalog" | "import" | "products";
 
 export default function RmatvInner() {
   const [counts, setCounts] = useState<Counts | null>(null);
@@ -289,20 +290,23 @@ export default function RmatvInner() {
       )}
 
       <div className="flex flex-wrap gap-1 border-b border-gray-200">
-        {(["catalog", "import"] as const).map((k) => (
+        {(["catalog", "products", "import"] as const).map((k) => (
           <button
             key={k}
             type="button"
             onClick={() => setTab(k)}
             className={`-mb-px rounded-t px-4 py-2 text-sm ${tab === k ? "border border-gray-200 border-b-white bg-white font-medium" : "text-gray-600 hover:text-gray-900"}`}
           >
-            {k === "catalog" ? "Catalog" : "Import"}
+            {k === "catalog" ? "Catalog" : k === "products" ? "Website products" : "Import"}
           </button>
         ))}
       </div>
 
       <div className={tab === "catalog" ? "" : "hidden"}>
         <RmatvCatalog hasData={!!counts?.active} version={version} />
+      </div>
+      <div className={tab === "products" ? "" : "hidden"}>
+        <RmatvProducts />
       </div>
       <div className={tab === "import" ? "" : "hidden"}>
         <RmatvImport runs={runs} onChanged={() => void refresh()} />
