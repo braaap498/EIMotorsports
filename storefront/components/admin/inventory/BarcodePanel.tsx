@@ -6,7 +6,7 @@ import { Badge, Field, Notice, btnCls, btn2Cls, inputCls } from "../ui";
 import ProductPicker from "./ProductPicker";
 import LinkConfirm from "./LinkConfirm";
 import ScanBox from "./ScanBox";
-import { beep, type Prod } from "./shared";
+import { beep, lookupCode, type Prod } from "./shared";
 import {
   SIZES,
   metrics,
@@ -50,10 +50,44 @@ export default function BarcodePanel({ canEdit, active }: { canEdit: boolean; ac
   const [label, setLabel] = useState<{ spec: LabelSpec; png: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const scanRef = useRef<HTMLInputElement>(null);
+  const topScanRef = useRef<HTMLInputElement>(null);
+  const [looseCode, setLooseCode] = useState<string | null>(null); // a scanned code that is not linked to any part yet
 
   useEffect(() => {
     if (active && data) scanRef.current?.focus();
+    if (active && !data) topScanRef.current?.focus();
   }, [active, data]);
+
+  /** Scan at the top: a code that is already linked brings up its part. */
+  async function findByScan(code: string) {
+    setFlash(null);
+    try {
+      const r = await lookupCode(code);
+      if (r.found && r.product) {
+        beep(true);
+        setLooseCode(null);
+        await load(r.product.id);
+        return;
+      }
+      beep(false);
+      setLooseCode(code);
+      setFlash({
+        kind: "info",
+        text: canEdit ? `${code} isn’t linked to any part yet. Pick the part below and you’ll be offered to link it.` : `${code} isn’t linked to any part yet.`,
+      });
+    } catch (e) {
+      beep(false);
+      setFlash({ kind: "error", text: errMsg(e) });
+    }
+    setTimeout(() => topScanRef.current?.focus(), 0);
+  }
+
+  async function pickPart(id: number) {
+    setFlash(null);
+    await load(id);
+    if (looseCode && canEdit) setPendingCode(looseCode); // the code scanned at the top is waiting to be linked to this part
+    setLooseCode(null);
+  }
 
   async function load(id: number, keepLabel = false) {
     try {
@@ -220,7 +254,14 @@ export default function BarcodePanel({ canEdit, active }: { canEdit: boolean; ac
       </p>
 
       {!data ? (
-        <ProductPicker browse paged onPick={(p) => load(p.id)} />
+        <div className="space-y-4">
+          <div className="space-y-2 rounded-lg border border-gray-200 bg-white p-4">
+            <div className="text-sm font-medium">Scan a barcode to bring up its part</div>
+            <ScanBox ref={topScanRef} onScan={(c) => void findByScan(c)} placeholder="Scan the box / part / shelf label…" hint="A barcode that is already linked opens its part. Or search the list below." />
+          </div>
+          {flash && <Notice kind={flash.kind}>{flash.text}</Notice>}
+          <ProductPicker browse paged rich onPick={(p) => void pickPart(p.id)} />
+        </div>
       ) : (
         <div className="space-y-5">
           <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-gray-200 bg-white p-4">

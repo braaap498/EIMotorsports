@@ -12,6 +12,7 @@ export type PickRow = {
   quantity_on_hand: number;
   bin_location: string | null;
   barcode_count: number;
+  thumb?: string | null;
 };
 
 /**
@@ -19,7 +20,17 @@ export type PickRow = {
  * With `browse`, the parts are listed (A to Z) before anything is typed, and typing narrows the list.
  * With `paged` as well, the list is split into pages with a pager above and below, instead of a "Show more" button.
  */
-export default function ProductPicker({ onPick, browse = false, paged = false }: { onPick: (p: PickRow) => void; browse?: boolean; paged?: boolean }) {
+export default function ProductPicker({
+  onPick,
+  browse = false,
+  paged = false,
+  rich = false,
+}: {
+  onPick: (p: PickRow) => void;
+  browse?: boolean;
+  paged?: boolean;
+  rich?: boolean; // a table like the Products page, with each part's picture
+}) {
   const [q, setQ] = useState("");
   const [rows, setRows] = useState<PickRow[] | null>(null);
   const [error, setError] = useState("");
@@ -108,7 +119,52 @@ export default function ProductPicker({ onPick, browse = false, paged = false }:
         <p className="text-sm text-gray-500">{typed ? "Nothing found. Try fewer words." : "There are no parts yet."}</p>
       )}
       {paged && rows && rows.length > 0 && <Pager total={total} limit={MAX_RESULTS} offset={offset} onChange={setOffset} />}
-      {rows && rows.length > 0 && (
+      {rich && rows && rows.length > 0 && (
+        <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
+          <table className="w-full min-w-[40rem] text-left text-sm">
+            <thead className="bg-gray-50 text-xs uppercase text-gray-500">
+              <tr>
+                <th className="px-3 py-2">SKU</th>
+                <th className="px-3 py-2">Part</th>
+                <th className="px-3 py-2">Bin/Shelf</th>
+                <th className="px-3 py-2">On hand</th>
+                <th className="px-3 py-2">Barcodes</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {rows.map((r) => (
+                <tr key={r.id} className="cursor-pointer hover:bg-gray-50" onClick={() => onPick(r)}>
+                  <td className="whitespace-nowrap px-3 py-2 text-gray-600">{r.sku}</td>
+                  <td className="px-3 py-2 font-medium">
+                    <div className="flex items-center gap-2">
+                      {r.thumb ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={r.thumb}
+                          alt=""
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          className="h-10 w-10 shrink-0 rounded border border-gray-100 bg-white object-contain"
+                          onError={(e) => {
+                            (e.currentTarget as HTMLImageElement).style.visibility = "hidden";
+                          }}
+                        />
+                      ) : (
+                        <div className="h-10 w-10 shrink-0 rounded border border-dashed border-gray-200" />
+                      )}
+                      <span>{r.title}</span>
+                    </div>
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2 text-gray-600">{r.bin_location || "—"}</td>
+                  <td className="px-3 py-2">{r.quantity_on_hand ?? 0}</td>
+                  <td className="px-3 py-2">{r.barcode_count}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {!rich && rows && rows.length > 0 && (
         <ul
           className={`divide-y divide-gray-100 rounded border border-gray-200 bg-white ${paged ? "" : "overflow-y-auto"}`}
           style={paged ? undefined : { maxHeight: "60vh" }}

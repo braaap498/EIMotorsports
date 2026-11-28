@@ -279,7 +279,21 @@ def search_products(
         ),
         params,
     ).all()
-    return {"items": [dict(r._mapping) for r in rows], "total": int(total)}
+    items = [dict(r._mapping) for r in rows]
+    # each part's main photo, for the picture beside it in the list (one query for the whole page)
+    thumbs: dict = {}
+    if items:
+        for t in db.execute(
+            text(
+                "select distinct on (product_id) product_id, image_key, source_url from product_photos "
+                "where product_id = any(cast(:ids as bigint[])) order by product_id, is_primary desc, sort_order, id"
+            ),
+            {"ids": [i["id"] for i in items]},
+        ).all():
+            thumbs[t.product_id] = thumb_url(t.image_key) or t.source_url
+    for i in items:
+        i["thumb"] = thumbs.get(i["id"])
+    return {"items": items, "total": int(total)}
 
 
 # --------------------------------------------------------------------------
