@@ -14,6 +14,7 @@ type Row = {
   id: number;
   sku: string;
   title: string;
+  thumb: string | null; // the part's main photo
   quantity: number; // on hand in this warehouse
   bin_location: string | null;
   reorder_point: number | null; // restock level for this warehouse
@@ -455,10 +456,29 @@ function StockRow({
     <ClickRow href={`/admin/products/${row.id}`}>
       <td className="whitespace-nowrap px-3 py-2">{row.sku}</td>
       <td className="min-w-[14rem] px-3 py-2">
-        <Link href={`/admin/products/${row.id}`} className="font-medium hover:underline">
-          {row.title}
-        </Link>
-        {!row.is_active && <div className="text-gray-500">inactive</div>}
+        <div className="flex items-center gap-3">
+          {row.thumb ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={row.thumb}
+              alt=""
+              loading="lazy"
+              referrerPolicy="no-referrer"
+              className="h-12 w-12 shrink-0 rounded border border-gray-100 bg-white object-contain"
+              onError={(e) => {
+                (e.currentTarget as HTMLImageElement).style.visibility = "hidden";
+              }}
+            />
+          ) : (
+            <div className="h-12 w-12 shrink-0 rounded border border-dashed border-gray-200" />
+          )}
+          <div>
+            <Link href={`/admin/products/${row.id}`} className="font-medium hover:underline">
+              {row.title}
+            </Link>
+            {!row.is_active && <div className="text-gray-500">inactive</div>}
+          </div>
+        </div>
       </td>
       <td className="whitespace-nowrap px-3 py-2 font-semibold">{row.bin_location || "—"}</td>
       <td className="whitespace-nowrap px-3 py-2">

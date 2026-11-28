@@ -49,6 +49,7 @@ from app.stock import available_sql, set_aside_sql
 from app.ebay_sales import queue_stock_push
 from app.auth import AuthUser, current_user, needs, require_route_access
 from app.database import _session_factory, get_db
+from app.images import thumb_url
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/inventory/warehouses", tags=["admin-warehouses"], dependencies=[Depends(require_route_access)])
@@ -446,12 +447,26 @@ def _stock_response(
         ),
         params,
     ).all()
+    items = [dict(r._mapping) for r in rows]
+    # each part's main photo for the picture beside it (one query for the whole page)
+    thumbs: dict = {}
+    if items:
+        for t in db.execute(
+            text(
+                "select distinct on (product_id) product_id, image_key, source_url from product_photos "
+                "where product_id = any(cast(:ids as bigint[])) order by product_id, is_primary desc, sort_order, id"
+            ),
+            {"ids": [i["id"] for i in items]},
+        ).all():
+            thumbs[t.product_id] = thumb_url(t.image_key) or t.source_url
+    for i in items:
+        i["thumb"] = thumbs.get(i["id"])
     return {
         "total": int(total or 0),
         "low_count": int(counts.low_count) if counts else 0,
         "out_count": int(counts.out_count) if counts else 0,
         "is_main": kind == "main",
-        "items": [dict(r._mapping) for r in rows],
+        "items": items,
     }
 
 
