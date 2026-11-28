@@ -461,7 +461,7 @@ export default function WebOrderShip({
         or that is damaged can be flagged as short.
       </p>
 
-      <div className="grid gap-3 md:grid-cols-[1fr_auto]">
+      <div className="grid gap-3 rounded border border-gray-200 bg-white p-3 md:grid-cols-[1fr_auto]">
         <ScanBox
           ref={scanRef}
           onScan={handleScan}

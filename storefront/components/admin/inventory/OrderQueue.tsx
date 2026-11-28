@@ -317,7 +317,7 @@ export default function OrderQueue({ active }: { active: boolean }) {
       {msg && <Notice kind="error">{msg}</Notice>}
       {okMsg && <Notice kind="success">{okMsg}</Notice>}
 
-      <div>
+      <div className="rounded border border-gray-200 bg-white p-3">
         <ScanBox ref={scanRef} onScan={(c) => void scanOrder(c)} placeholder="Scan or type an order number to open it…" />
       </div>
 
