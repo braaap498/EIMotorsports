@@ -1,6 +1,6 @@
 "use client";
 
-import { forwardRef, useEffect, useState } from "react";
+import { forwardRef, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { btn2Cls, btnCls } from "../ui";
 import CameraScanner from "./CameraScanner";
@@ -32,22 +32,53 @@ const ScanBox = forwardRef<
     setCanCamera(typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia);
     setIsComputer(typeof window !== "undefined" && !window.matchMedia("(pointer: coarse)").matches);
   }, []);
+
+  // Enter is pressed for you when a scanner (or the phone) types a code: characters arriving a few milliseconds
+  // apart are a scanner, so once they stop the code is submitted. Typing by hand is slower and still waits for Enter.
+  const latest = useRef({ value, disabled, onScan });
+  latest.current = { value, disabled, onScan };
+  const lastKeyAt = useRef(0);
+  const fastKeys = useRef(0);
+  const autoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearAuto = () => {
+    if (autoTimer.current) clearTimeout(autoTimer.current);
+    autoTimer.current = null;
+  };
+  useEffect(() => clearAuto, []);
+  function submit() {
+    clearAuto();
+    fastKeys.current = 0;
+    const { value: v, disabled: d, onScan: scan } = latest.current;
+    const code = v.trim();
+    if (!code || d) return;
+    setValue("");
+    latest.current.value = "";
+    scan(code);
+  }
+  function typed(next: string) {
+    const now = Date.now();
+    fastKeys.current = now - lastKeyAt.current < 60 ? fastKeys.current + 1 : 0;
+    lastKeyAt.current = now;
+    latest.current.value = next;
+    setValue(next);
+    clearAuto();
+    // 4+ characters in a rapid burst, then a short pause = a scanner that did not send Enter
+    if (fastKeys.current >= 3) autoTimer.current = setTimeout(submit, 150);
+  }
+
   return (
     <div>
       <form
         className="flex gap-2"
         onSubmit={(e) => {
           e.preventDefault();
-          const code = value.trim();
-          if (!code) return;
-          setValue("");
-          onScan(code);
+          submit();
         }}
       >
         <input
           ref={ref}
           value={value}
-          onChange={(e) => setValue(e.target.value)}
+          onChange={(e) => typed(e.target.value)}
           disabled={disabled}
           placeholder={placeholder}
           autoComplete="off"
@@ -95,7 +126,7 @@ const ScanBox = forwardRef<
           document.body
         )}
       {hint !== false && (
-        <p className="mt-1 text-xs text-gray-500">{hint ?? "Scan it, or type it and press the Enter button."}</p>
+        <p className="mt-1 text-xs text-gray-500">{hint ?? "Scan it (it enters by itself), or type it and press Enter."}</p>
       )}
     </div>
   );

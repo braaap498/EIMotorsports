@@ -17,7 +17,7 @@ type Current = { product: Prod; here: number; inWarehouse: boolean };
  * and press Enter. It saves through the same call the Stock table uses, so History records who changed it and
  * the eBay / Amazon quantities follow. Then the scan box is ready for the next part.
  */
-export default function ScanAdjust({ warehouseId, name, onChanged }: { warehouseId: number; name: string; onChanged: () => void }) {
+export default function ScanAdjust({ warehouseId, name, onChanged, active = true }: { warehouseId: number; name: string; onChanged: () => void; active?: boolean }) {
   const { can } = useAccess();
   const scanRef = useRef<HTMLInputElement>(null);
   const countRef = useRef<HTMLInputElement>(null);
@@ -28,9 +28,10 @@ export default function ScanAdjust({ warehouseId, name, onChanged }: { warehouse
   const [busy, setBusy] = useState(false);
 
   const focusScan = () => setTimeout(() => scanRef.current?.focus(), 0);
+  // The scan box has focus whenever the Stock tab is showing (the panel stays mounted while other tabs are open).
   useEffect(() => {
-    scanRef.current?.focus();
-  }, []);
+    if (active) scanRef.current?.focus();
+  }, [active]);
   useEffect(() => {
     if (cur) setTimeout(() => countRef.current?.select(), 0);
   }, [cur]);
