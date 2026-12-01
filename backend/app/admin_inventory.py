@@ -1371,7 +1371,8 @@ with q as (
          (select count(*) from order_items oi where oi.order_id = o.id)::int as line_count,
          o.customer_name as sub, o.id as web_id,
          case when o.picked_at is not null then 'ship' else 'pick' end as status,
-         null::text as ship_service, null::text as ship_name, null::text as ship_street1, null::text as ship_street2, null::text as ship_city, null::text as ship_state, null::text as ship_zip, null::text as ship_country, null::boolean as ship_via_hub
+         null::text as ship_service, null::text as ship_name, null::text as ship_street1, null::text as ship_street2, null::text as ship_city, null::text as ship_state, null::text as ship_zip, null::text as ship_country, null::boolean as ship_via_hub,
+         null::text as custom_labels
   from orders o
   where o.status = 'paid' and o.shipped_at is null
     and (:q = '' or o.order_number ilike :like or o.customer_name ilike :like
@@ -1383,7 +1384,8 @@ with q as (
          case when bool_or(o.shipped_at_ebay is not null) then 'shipped'
               when bool_and(l.state = 'dropship') then 'dropship'
               else 'pick' end,
-         min(o.shipping_service), min(o.ship_name), min(o.ship_street1), min(o.ship_street2), min(o.ship_city), min(o.ship_state), min(o.ship_zip), min(o.ship_country), bool_or(o.ship_via_hub)
+         min(o.shipping_service), min(o.ship_name), min(o.ship_street1), min(o.ship_street2), min(o.ship_city), min(o.ship_state), min(o.ship_zip), min(o.ship_country), bool_or(o.ship_via_hub),
+         string_agg(distinct nullif(trim(l.custom_label), ''), ', ' order by nullif(trim(l.custom_label), ''))
   from ebay_order_lines l
   join ebay_orders o on o.id = l.order_pk
   where (l.state = 'reserved' or (l.state = 'dropship' and o.shipped_at_ebay is null))
@@ -1396,7 +1398,8 @@ with q as (
          case when bool_or(o.shipped_at is not null) then 'shipped'
               when bool_and(l.state = 'dropship') then 'dropship'
               else 'pick' end,
-         null::text, null::text, null::text, null::text, null::text, null::text, null::text, null::text, null::boolean
+         null::text, null::text, null::text, null::text, null::text, null::text, null::text, null::text, null::boolean,
+         null::text
   from amazon_order_lines l
   join amazon_orders o on o.id = l.order_pk
   where not o.cancelled
@@ -1565,6 +1568,7 @@ def order_queue(
                 "units": int(r.units or 0),
                 "summary": (title + (f" + {more} more" if more > 0 else "")) if title else None,
                 "sub": r.sub,
+                "custom_label": r.custom_labels,
                 "status": r.status,
                 "attention": flags.get(r.web_id, []) if r.web_id else [],
                 "claimed_by": claimer,

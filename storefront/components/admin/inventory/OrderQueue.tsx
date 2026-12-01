@@ -61,6 +61,7 @@ type Row = {
   units: number;
   summary: string | null;
   sub: string | null;
+  custom_label: string | null; // eBay orders only: the custom label(s) of the items, comma separated
   status: "pick" | "ship" | "shipped" | "dropship";
   drop_ship: { job_id?: number; stage: string; label: string; po_number: number | null; problem: string | null } | null; // where its drop ship order is
   attention: string[];
@@ -523,6 +524,11 @@ export default function OrderQueue({ active }: { active: boolean }) {
                     <div className="truncate" title={r.summary ?? ""}>
                       {r.summary ?? "(no title)"}
                     </div>
+                    {r.custom_label && (
+                      <div className="truncate text-xs font-medium text-blue-700" title={r.custom_label}>
+                        {r.custom_label}
+                      </div>
+                    )}
                     {r.sub && <div className="truncate text-xs text-gray-500">{r.sub}</div>}
                     {r.urgent_reasons.map((t) => (
                       <div key={t} className="whitespace-normal text-xs font-semibold text-red-800">
