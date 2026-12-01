@@ -45,6 +45,8 @@ from app.ebay_sales import ship_router as ebay_ship_router
 from app.ebay_sales import start_background as start_ebay_sales
 from app.admin_ebay_photos import router as admin_ebay_photos_router
 from app.admin_inventory import router as admin_inventory_router
+from app.alternatives import ensure_tables as ensure_alternatives_tables
+from app.alternatives import router as alternatives_router
 from app.admin_photos import ensure_columns as ensure_photo_columns
 from app.admin_purchase_orders import ensure_po_types
 from app.availability import ensure_tables as ensure_availability_tables
@@ -169,6 +171,7 @@ admin_router.include_router(admin_ebay_fitment_router)
 admin_router.include_router(admin_ebay_import_router)
 admin_router.include_router(admin_quickbooks_router)
 admin_router.include_router(admin_inventory_router)
+admin_router.include_router(alternatives_router)
 admin_router.include_router(order_activity_router)
 admin_router.include_router(warehouse_stock_router)
 admin_router.include_router(scan_pair_router)
@@ -233,6 +236,12 @@ def _scan_pair_tables():
 def _photo_columns():
     """product_photos.hidden: lets a photo be turned off for the website and eBay without deleting it."""
     ensure_photo_columns()
+
+
+@app.on_event("startup")
+def _part_alternatives():
+    """part_alternatives: approved alternative parts for kit pieces. Created BEFORE availability starts, because kit counts read it."""
+    ensure_alternatives_tables()
 
 
 @app.on_event("startup")

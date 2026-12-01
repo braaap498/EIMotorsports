@@ -62,13 +62,31 @@ def same_part_sql(k: str = "k", k2: str = "k2") -> str:
     )
 
 
+def _alt_units_sql(k: str, p: str) -> str:
+    """SQL (a subquery body): pieces of kit line `k`'s part that its approved ALTERNATIVES (table part_alternatives) add to our shelf.
+    Alternatives are between single-part products and work both ways. part_alternatives.qty_ratio = units of B used per unit of A, so
+    when the matching product is A one free B covers 1/ratio of it, and when it is B one free A covers `ratio` of it."""
+    return (
+        "select sum(greatest(0, coalesce(p3.quantity_on_hand, 0) - " + set_aside_sql("p3") + ") "
+        "  * (case when pa.product_a = p2.id then 1.0 / greatest(pa.qty_ratio, 0.0001) else pa.qty_ratio end) "
+        "  * greatest(coalesce(k2.quantity, 1), 1)) as units "
+        "from product_kit_parts k2 join products p2 on p2.id = k2.product_id "
+        "join part_alternatives pa on (pa.product_a = p2.id or pa.product_b = p2.id) "
+        "join products p3 on p3.id = (case when pa.product_a = p2.id then pa.product_b else pa.product_a end) "
+        f"where {same_part_sql(k, 'k2')} "
+        f"  and p2.id <> {p}.id and p3.id <> {p}.id "
+        "  and (select count(*) from product_kit_parts k3 where k3.product_id = p2.id) = 1 "
+        "  and (select count(*) from product_kit_parts k4 where k4.product_id = p3.id) = 1"
+    )
+
+
 def kit_shelf_sql(p: str = "p") -> str:
     """SQL: how many complete kits OUR OWN shelf can make for a kit (a product with two or more distributor parts). The number saved
     on the kit itself is NOT used. For each distributor part, the pieces on our shelf are counted from our own SINGLE-part products
     that are that same distributor part (their available count x pieces per product); the part with the fewest kits decides.
     A part that no single-part product of ours matches counts as 0."""
     return (
-        "(select coalesce(min(cast(floor(cast(coalesce(sh.units, 0) as numeric) / greatest(coalesce(k.quantity, 1), 1)) as integer)), 0) "
+        "(select coalesce(min(cast(floor(cast(coalesce(sh.units, 0) + coalesce(alt.units, 0) as numeric) / greatest(coalesce(k.quantity, 1), 1)) as integer)), 0) "
         "from product_kit_parts k "
         "left join lateral ("
         "  select sum(greatest(0, coalesce(p2.quantity_on_hand, 0) - " + set_aside_sql("p2") + ") * greatest(coalesce(k2.quantity, 1), 1)) as units "
@@ -77,6 +95,7 @@ def kit_shelf_sql(p: str = "p") -> str:
         f"    and p2.id <> {p}.id "
         "    and (select count(*) from product_kit_parts k3 where k3.product_id = p2.id) = 1"
         ") sh on true "
+        "left join lateral (" + _alt_units_sql("k", p) + ") alt on true "
         f"where k.product_id = {p}.id)"
     )
 
@@ -125,11 +144,14 @@ def allocate_pieces(need: int, cands: list) -> list:
     return out
 
 
-def take_kit_components(db: Session, kit_id: int, units: int, ref: str, by: str) -> list:
+def take_kit_components(db: Session, kit_id: int, units: int, ref: str, by: str, substitutions: dict | None = None) -> list:
     """A kit was picked: its parts leave the shelf. A kit has no stock of its own (kit_shelf_sql works its count out from the single-part
     products that ARE each of its distributor parts), so the parts it used come off THOSE products: for every part line, units x its quantity
     in pieces, taken from the matching single-part products (most free stock first), each logged in the inventory history. Then the eBay
     and Amazon quantities of those products, and of every other product that uses the same parts, are queued so they show what is left.
+    `substitutions` maps a kit part line id to the id of an approved ALTERNATIVE product: for that line the stock comes off the alternative
+    (units x line quantity x the pair's qty_ratio, logged as "alternative used for ...") and the original is left unchanged. The caller must
+    validate the substitutions first (alternatives.validate_substitutions); a line whose alternative is not approved is skipped, never swapped back.
     Does nothing for a product that is not a kit. Never raises: a problem here is logged and must not undo the pick. Does not commit.
     Returns the ids of the products that gave up stock."""
     touched: list = []
@@ -145,7 +167,63 @@ def take_kit_components(db: Session, kit_id: int, units: int, ref: str, by: str)
                 return touched
             kit_sku = db.execute(text("select sku_display from products where id = :k"), {"k": kit_id}).scalar() or f"#{kit_id}"
             related: set = set()
+            subs = {int(a): int(b) for a, b in (substitutions or {}).items()}
             for ln in lines:
+                if ln.id in subs:
+                    alt = subs[ln.id]
+                    orig_sku = db.execute(
+                        text(
+                            "select string_agg(distinct p2.sku_display, ', ') from product_kit_parts k join product_kit_parts k2 on "
+                            + same_part_sql("k", "k2")
+                            + " join products p2 on p2.id = k2.product_id where k.id = :kl "
+                            "and (select count(*) from product_kit_parts k3 where k3.product_id = p2.id) = 1"
+                        ),
+                        {"kl": ln.id},
+                    ).scalar() or f"kit line {ln.id}"
+                    ratio = db.execute(
+                        text(
+                            "select pa.qty_ratio, pa.product_a = p2.id as a_is_orig "
+                            "from product_kit_parts k join product_kit_parts k2 on " + same_part_sql("k", "k2") + " "
+                            "join products p2 on p2.id = k2.product_id "
+                            "join part_alternatives pa on (pa.product_a = p2.id and pa.product_b = :alt) or (pa.product_b = p2.id and pa.product_a = :alt) "
+                            "where k.id = :kl and (select count(*) from product_kit_parts k3 where k3.product_id = p2.id) = 1 limit 1"
+                        ),
+                        {"kl": ln.id, "alt": alt},
+                    ).first()
+                    if ratio is None:
+                        log.error("substitution not approved: kit %s line %s -> product %s; skipped", kit_id, ln.id, alt)
+                        continue
+                    # a_is_orig: one original unit = qty_ratio alternative units; the other way round it is the inverse
+                    r = float(ratio.qty_ratio) if ratio.a_is_orig else 1.0 / max(float(ratio.qty_ratio), 0.0001)
+                    need_alt = max(1, -(-int(round(int(ln.qty) * int(units) * r * 1000)) // 1000))
+                    locked_alt = lock_products(db, [alt])
+                    if alt not in locked_alt:
+                        continue
+                    before = int(locked_alt[alt].quantity_on_hand or 0)
+                    take = min(need_alt, max(before, 0))
+                    if take <= 0:
+                        continue
+                    after = db.execute(
+                        text("update products set quantity_on_hand = greatest(0, coalesce(quantity_on_hand, 0) - :t), updated_at = now() where id = :id returning quantity_on_hand"),
+                        {"t": take, "id": alt},
+                    ).scalar()
+                    if after != before:
+                        db.execute(
+                            text(
+                                "insert into inventory_transactions (product_id, transaction_type, quantity_change, reference, legacy_created_by) "
+                                "values (:p, 'Adjustment', :d, :ref, :by)"
+                            ),
+                            {"p": alt, "d": after - before, "ref": f"Alternative used for {orig_sku} in kit {kit_sku}, picked for order {ref}", "by": by},
+                        )
+                        try:
+                            from app.ebay_sales import lower_hold_marks
+
+                            lower_hold_marks(db, alt)
+                        except Exception:
+                            pass
+                        touched.append(alt)
+                        related.add(alt)
+                    continue
                 found = db.execute(
                     text(
                         "select distinct k2.product_id as id, greatest(coalesce(k2.quantity, 1), 1) as per, "

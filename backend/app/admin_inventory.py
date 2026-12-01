@@ -75,7 +75,7 @@ from app.auth import AuthUser, current_user, needs, require_route_access
 from app import fulfillment, order_activity
 from app.database import get_db
 from app.images import thumb_url
-from app import amazon_sales
+from app import alternatives, amazon_sales
 from app.ebay_sales import _ensure_tracking_cols, lower_hold_marks, queue_stock_push, take_stock_for_reference
 from app.skus import PLACEHOLDER_SKU, shelf_code_for
 from app.stock import available_sql, lock_products, reserved_paid_sql, set_aside_sql, take_kit_components
@@ -161,8 +161,11 @@ def _merge_lines(lines: list) -> dict[int, dict]:
     """Same product scanned on several lines becomes one line."""
     merged: dict[int, dict] = {}
     for l in lines:
-        m = merged.setdefault(l.product_id, {"qty": 0, "barcode_id": l.barcode_id})
+        m = merged.setdefault(l.product_id, {"qty": 0, "barcode_id": l.barcode_id, "manual": False, "subs": {}})
         m["qty"] += l.quantity
+        m["manual"] = m["manual"] or bool(getattr(l, "manual", False))
+        for sub in getattr(l, "substitutions", None) or []:
+            m["subs"][sub.kit_part_id] = sub.alt_product_id  # the same kit piece swapped twice: the last choice wins
         if m["barcode_id"] is None:
             m["barcode_id"] = l.barcode_id
     for pid, m in merged.items():
@@ -447,10 +450,18 @@ def set_bin(product_id: int, body: BinIn, db: Session = Depends(get_db)):
 # --------------------------------------------------------------------------
 # receiving (adds stock)
 # --------------------------------------------------------------------------
+class SubIn(BaseModel):
+    """One kit piece swapped for an approved alternative at pick time."""
+    kit_part_id: int
+    alt_product_id: int
+
+
 class LineIn(BaseModel):
     product_id: int
     quantity: int = Field(..., ge=1, le=MAX_QTY)
     barcode_id: Optional[int] = None
+    manual: bool = False                                        # picked by hand (e.g. damaged barcode), not scanned
+    substitutions: list[SubIn] = Field(default_factory=list, max_length=50)  # kit pieces replaced by an alternative
 
 
 class ReceiveIn(BaseModel):
@@ -1895,7 +1906,8 @@ def _take_stock_for_pick(db: Session, order, merged: dict[int, dict], user: Auth
                 {"p": pid, "d": after - before, "ref": f"Picked for order {order.order_number}", "by": user.email},
             )
             lower_hold_marks(db, pid)  # a listing held at 0 must still rise when stock is received later
-        take_kit_components(db, pid, take, order.order_number, user.email)  # a kit's parts come off the single-part products
+        # a kit's parts come off the single-part products; a swapped piece comes off its approved alternative instead
+        take_kit_components(db, pid, take, order.order_number, user.email, substitutions=merged[pid].get("subs") or None)
         if res.quantity - take > 0:
             db.execute(
                 text("update stock_reservations set quantity = quantity - :t where id = :id"),
@@ -1952,6 +1964,13 @@ def ship(body: ShipIn, db: Session = Depends(get_db), user: AuthUser = Depends(c
                 if m["qty"] > left:
                     db.rollback()
                     raise HTTPException(400, f"Too many scanned for a part on this order (only {left} still to pick).")
+            for pid, m in merged.items():
+                if m.get("subs"):
+                    try:
+                        alternatives.validate_substitutions(db, pid, m["subs"])  # BEFORE any stock moves: take_kit_components never raises
+                    except HTTPException:
+                        db.rollback()
+                        raise
             remaining_after = {
                 pid: ordered[pid] - shipped.get(pid, 0) - merged.get(pid, {"qty": 0})["qty"] for pid in ordered
             }
@@ -1995,6 +2014,14 @@ def ship(body: ShipIn, db: Session = Depends(get_db), user: AuthUser = Depends(c
                 take_stock_for_reference(db, (body.reference or "").strip(), merged, user.email)
         # Activity log: who picked what for which order (saved or rolled back together with the pick).
         picked_note = order_activity.parts_summary(db, {pid: m["qty"] for pid, m in merged.items()})
+        extras = []
+        for pid, m in merged.items():
+            if m.get("subs"):
+                extras.append(f"alternative used for {len(m['subs'])} piece(s) of product {pid}")
+            if m.get("manual"):
+                extras.append(f"product {pid} picked manually")
+        if extras:
+            picked_note += " [" + "; ".join(extras) + "]"
         if order:
             picked_note += " (order fully picked)" if fully_picked else " (partial pick)"
             order_activity.log_action(db, user, "picked", "Website", order.order_number, picked_note)
