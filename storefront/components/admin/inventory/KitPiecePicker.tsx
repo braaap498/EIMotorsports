@@ -29,7 +29,7 @@ export default function KitPiecePicker({
 
   useEffect(() => {
     api(`/inventory/alternatives/by-kit/${kitId}`)
-      .then(r => setParts(r.parts)).catch(e => setErr(errMsg(e)));
+      .then(r => setParts((r as { parts: Part[] }).parts)).catch(e => setErr(errMsg(e)));
   }, [kitId]);
 
   return (

@@ -32,7 +32,7 @@ export default function SelectAlternativeDialog({
 
   useEffect(() => {
     api(`/inventory/alternatives/by-kit/${kitId}`)
-      .then(r => setParts(r.parts)).catch(e => setErr(errMsg(e)));
+      .then(r => setParts((r as { parts: Part[] }).parts)).catch(e => setErr(errMsg(e)));
   }, [kitId]);
 
   const known: Alt[] = piece ? piece.stock.flatMap(s => s.alternatives) : [];
