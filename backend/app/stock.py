@@ -172,63 +172,74 @@ def take_kit_components(db: Session, kit_id: int, units: int, ref: str, by: str,
                 return touched
             kit_sku = db.execute(text("select sku_display from products where id = :k"), {"k": kit_id}).scalar() or f"#{kit_id}"
             related: set = set()
-            subs = {int(a): int(b) for a, b in (substitutions or {}).items()}
+            subs: dict = {}
+            for a, b in (substitutions or {}).items():
+                if isinstance(b, dict):  # a SPLIT: b = {"alt": product id, "units": PIECES of this kit piece that come off the alternative}; the rest come off the original
+                    subs[int(a)] = (int(b["alt"]), b)
+                else:  # a whole swap: every unit of the line comes off the alternative
+                    subs[int(a)] = (int(b), None)
             for ln in lines:
                 if ln.id in subs:
-                    alt = subs[ln.id]
-                    orig_sku = db.execute(
-                        text(
-                            "select string_agg(distinct p2.sku_display, ', ') from product_kit_parts k join product_kit_parts k2 on "
-                            + same_part_sql("k", "k2")
-                            + " join products p2 on p2.id = k2.product_id where k.id = :kl "
-                            "and (select count(*) from product_kit_parts k3 where k3.product_id = p2.id) = 1"
-                        ),
-                        {"kl": ln.id},
-                    ).scalar() or f"kit line {ln.id}"
-                    ratio = db.execute(
-                        text(
-                            "select pa.qty_ratio, pa.product_a = p2.id as a_is_orig "
-                            "from product_kit_parts k join product_kit_parts k2 on " + same_part_sql("k", "k2") + " "
-                            "join products p2 on p2.id = k2.product_id "
-                            "join part_alternatives pa on (pa.product_a = p2.id and pa.product_b = :alt) or (pa.product_b = p2.id and pa.product_a = :alt) "
-                            "where k.id = :kl and (select count(*) from product_kit_parts k3 where k3.product_id = p2.id) = 1 limit 1"
-                        ),
-                        {"kl": ln.id, "alt": alt},
-                    ).first()
-                    if ratio is None:
-                        log.error("substitution not approved: kit %s line %s -> product %s; skipped", kit_id, ln.id, alt)
-                        continue
-                    # a_is_orig: one original unit = qty_ratio alternative units; the other way round it is the inverse
-                    r = float(ratio.qty_ratio) if ratio.a_is_orig else 1.0 / max(float(ratio.qty_ratio), 0.0001)
-                    need_alt = max(1, -(-int(round(int(ln.qty) * int(units) * r * 1000)) // 1000))
-                    locked_alt = lock_products(db, [alt])
-                    if alt not in locked_alt:
-                        continue
-                    before = int(locked_alt[alt].quantity_on_hand or 0)
-                    take = min(need_alt, max(before, 0))
-                    if take <= 0:
-                        continue
-                    after = db.execute(
-                        text("update products set quantity_on_hand = greatest(0, coalesce(quantity_on_hand, 0) - :t), updated_at = now() where id = :id returning quantity_on_hand"),
-                        {"t": take, "id": alt},
-                    ).scalar()
-                    if after != before:
-                        db.execute(
+                    alt, spec = subs[ln.id]
+                    line_total = int(ln.qty) * int(units)  # pieces of this kit piece needed for the kits being picked
+                    alt_units = line_total if spec is None else max(0, min(int(spec.get("units", line_total)), line_total))  # pieces that come off the alternative
+                    if spec is not None:
+                        spec["units"] = int(spec.get("units", line_total)) - alt_units  # used up across order lines, so a split is never applied twice
+                    if alt_units > 0:
+                        orig_sku = db.execute(
                             text(
-                                "insert into inventory_transactions (product_id, transaction_type, quantity_change, reference, legacy_created_by) "
-                                "values (:p, 'Adjustment', :d, :ref, :by)"
+                                "select string_agg(distinct p2.sku_display, ', ') from product_kit_parts k join product_kit_parts k2 on "
+                                + same_part_sql("k", "k2")
+                                + " join products p2 on p2.id = k2.product_id where k.id = :kl "
+                                "and (select count(*) from product_kit_parts k3 where k3.product_id = p2.id) = 1"
                             ),
-                            {"p": alt, "d": after - before, "ref": f"Alternative used for {orig_sku} in kit {kit_sku}, picked for order {ref}", "by": by},
-                        )
-                        try:
-                            from app.ebay_sales import lower_hold_marks
+                            {"kl": ln.id},
+                        ).scalar() or f"kit line {ln.id}"
+                        ratio = db.execute(
+                            text(
+                                "select pa.qty_ratio, pa.product_a = p2.id as a_is_orig "
+                                "from product_kit_parts k join product_kit_parts k2 on " + same_part_sql("k", "k2") + " "
+                                "join products p2 on p2.id = k2.product_id "
+                                "join part_alternatives pa on (pa.product_a = p2.id and pa.product_b = :alt) or (pa.product_b = p2.id and pa.product_a = :alt) "
+                                "where k.id = :kl and (select count(*) from product_kit_parts k3 where k3.product_id = p2.id) = 1 limit 1"
+                            ),
+                            {"kl": ln.id, "alt": alt},
+                        ).first()
+                        if ratio is None:
+                            log.error("substitution not approved: kit %s line %s -> product %s; skipped", kit_id, ln.id, alt)
+                            continue
+                        # a_is_orig: one original unit = qty_ratio alternative units; the other way round it is the inverse
+                        r = float(ratio.qty_ratio) if ratio.a_is_orig else 1.0 / max(float(ratio.qty_ratio), 0.0001)
+                        need_alt = max(1, -(-int(round(alt_units * r * 1000)) // 1000))
+                        locked_alt = lock_products(db, [alt])
+                        before = int(locked_alt[alt].quantity_on_hand or 0) if alt in locked_alt else 0
+                        take = min(need_alt, max(before, 0))
+                        if take > 0:  # (no 'continue' here: in a split the rest of the line still comes off the original)
+                            after = db.execute(
+                                text("update products set quantity_on_hand = greatest(0, coalesce(quantity_on_hand, 0) - :t), updated_at = now() where id = :id returning quantity_on_hand"),
+                                {"t": take, "id": alt},
+                            ).scalar()
+                            if after != before:
+                                db.execute(
+                                    text(
+                                        "insert into inventory_transactions (product_id, transaction_type, quantity_change, reference, legacy_created_by) "
+                                        "values (:p, 'Adjustment', :d, :ref, :by)"
+                                    ),
+                                    {"p": alt, "d": after - before, "ref": f"Alternative used for {orig_sku} in kit {kit_sku}, picked for order {ref}", "by": by},
+                                )
+                                try:
+                                    from app.ebay_sales import lower_hold_marks
 
-                            lower_hold_marks(db, alt)
-                        except Exception:
-                            pass
-                        touched.append(alt)
-                        related.add(alt)
-                    continue
+                                    lower_hold_marks(db, alt)
+                                except Exception:
+                                    pass
+                                touched.append(alt)
+                                related.add(alt)
+                    line_pieces = line_total - alt_units  # pieces that still come off the original part (0 for a whole swap)
+                    if line_pieces <= 0:
+                        continue
+                else:
+                    line_pieces = int(ln.qty) * int(units)
                 found = db.execute(
                     text(
                         "select distinct k2.product_id as id, greatest(coalesce(k2.quantity, 1), 1) as per, "
@@ -254,7 +265,7 @@ def take_kit_components(db: Session, kit_id: int, units: int, ref: str, by: str,
                     ((pid, singles[pid], int(locked[pid].quantity_on_hand or 0), int(locked[pid].quantity_on_hand or 0) - aside.get(pid, 0)) for pid in singles if pid in locked),
                     key=lambda c: (-c[3], c[0]),
                 )
-                for pid, take in allocate_pieces(int(ln.qty) * int(units), cands):
+                for pid, take in allocate_pieces(line_pieces, cands):
                     before = int(locked[pid].quantity_on_hand or 0)
                     after = db.execute(
                         text("update products set quantity_on_hand = greatest(0, coalesce(quantity_on_hand, 0) - :t), updated_at = now() where id = :id returning quantity_on_hand"),

@@ -87,13 +87,24 @@ def stock_products_for_kit_part(db: Session, kit_part_id: int) -> list[int]:
 
 def validate_substitutions(db: Session, kit_id: int, subs: dict, units: int = 1) -> None:
     """Raises 400 unless the product is a KIT and every {kit_part_id: alt_product_id} is a line of that kit, an approved alternative of the
-    product that is that part, and has enough stock on the shelf for `units` kits. Alternatives are for kits only, never single parts."""
+    product that is that part, and has enough FREE stock (on hand minus set aside) for the units that use it. A value may also be {"alt": id, "units": n} for a split: n PIECES of that kit piece come off the alternative, the rest off the original. Alternatives are for kits only, never single parts."""
     if not subs:
         return
     if (db.execute(text("select count(*) from product_kit_parts where product_id = :p"), {"p": kit_id}).scalar() or 0) < 2:
         raise HTTPException(400, "Alternative parts can only be used for kits, not for a single part.")
     need_total: dict[int, float] = {}
+
+    def qty_of(kit_line: int) -> int:
+        return int(db.execute(text("select greatest(coalesce(quantity, 1), 1) from product_kit_parts where id = :k"), {"k": kit_line}).scalar() or 1)
+
     for kl, alt in subs.items():
+        pieces_total = qty_of(kl) * max(int(units), 1)
+        alt_units = pieces_total  # pieces that come off the alternative: all of them, unless this is a split
+        if isinstance(alt, dict):  # a split: some pieces come off the alternative, the rest off the original
+            alt_units = int(alt.get("units") or 0)
+            alt = alt["alt"]
+            if alt_units < 1 or alt_units > pieces_total:
+                raise HTTPException(400, "More pieces use the alternative than this pick needs.")
         owner = db.execute(text("select product_id from product_kit_parts where id = :k"), {"k": kl}).scalar()
         if owner != kit_id:
             raise HTTPException(400, "A part to replace is not a piece of that kit.")
@@ -110,11 +121,11 @@ def validate_substitutions(db: Session, kit_id: int, subs: dict, units: int = 1)
                 break
         if ratio is None:
             raise HTTPException(400, "That part is not an approved alternative for this kit piece.")
-        need_total[alt] = need_total.get(alt, 0.0) + qty * max(int(units), 1) * ratio
+        need_total[alt] = need_total.get(alt, 0.0) + alt_units * ratio
     for alt, need in need_total.items():
-        row = db.execute(text("select sku_display, coalesce(quantity_on_hand, 0) as q from products where id = :i"), {"i": alt}).first()
+        row = db.execute(text(f"select sku_display, {available_sql('p')} as q from products p where p.id = :i"), {"i": alt}).first()
         if not row or row.q < int(-(-need // 1)):
-            raise HTTPException(400, f"Not enough of alternative {row.sku_display if row else alt} on the shelf to use it for this pick.")
+            raise HTTPException(400, f"Not enough free stock of alternative {row.sku_display if row else alt} (some is set aside for other orders) to use it for this pick.")
 
 
 @router.get("")

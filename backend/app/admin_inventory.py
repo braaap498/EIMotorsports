@@ -165,7 +165,13 @@ def _merge_lines(lines: list) -> dict[int, dict]:
         m["qty"] += l.quantity
         m["manual"] = m["manual"] or bool(getattr(l, "manual", False))
         for sub in getattr(l, "substitutions", None) or []:
-            m["subs"][sub.kit_part_id] = sub.alt_product_id  # the same kit piece swapped twice: the last choice wins
+            cur = m["subs"].get(sub.kit_part_id)
+            if getattr(sub, "units", None) is None:
+                m["subs"][sub.kit_part_id] = sub.alt_product_id  # whole swap; swapped twice: the last choice wins
+            elif isinstance(cur, dict) and cur["alt"] == sub.alt_product_id:
+                cur["units"] += sub.units  # a split picked a unit at a time: add them up
+            else:
+                m["subs"][sub.kit_part_id] = {"alt": sub.alt_product_id, "units": sub.units}
         if m["barcode_id"] is None:
             m["barcode_id"] = l.barcode_id
     for pid, m in merged.items():
@@ -454,6 +460,7 @@ class SubIn(BaseModel):
     """One kit piece swapped for an approved alternative at pick time."""
     kit_part_id: int
     alt_product_id: int
+    units: Optional[int] = Field(None, ge=1, le=MAX_QTY)  # how many PIECES of this kit piece come off the alternative; empty = all of them (the rest come off the original)
 
 
 class LineIn(BaseModel):
