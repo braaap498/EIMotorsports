@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.auth import AuthUser, current_user, needs, require_route_access
 from app.database import _session_factory, get_db
+from app.images import thumb_url
 from app.stock import available_sql, same_part_sql
 
 log = logging.getLogger(__name__)
@@ -147,27 +148,61 @@ def _label_parts(label) -> list[str]:
     return [t.strip() for t in re.split(r"xx", (label or "").strip(), flags=re.I) if t.strip()]
 
 
+# Column heading -> the order-by the server uses (same headings as the Products list, plus the pieces count).
+_KIT_SORTS = {
+    "sku": "p.sku_display",
+    "label": "lower(coalesce(p.custom_label_sku, ''))",
+    "title": "lower(p.title)",
+    "pieces": "pieces_saved",
+}
+
+
 @router.get("/kits")
 @needs("inventory.ship")
-def list_kits(q: str = Query("", max_length=100), limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0), db: Session = Depends(get_db)):
+def list_kits(
+    q: str = Query("", max_length=100),
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    sort: str = Query("title"),
+    dir: str = Query("asc"),
+    db: Session = Depends(get_db),
+):
     """ONLY kits, for the Alternatives screen: a product whose custom label lists two or more parts joined by "xx", or that has two or more
-    saved kit pieces. pieces_saved = how many pieces are saved on it (0 means the label says kit but the pieces were never saved)."""
+    saved kit pieces. pieces_saved = how many pieces are saved on it (0 means the label says kit but the pieces were never saved).
+    Each row also carries the product's main photo (thumb), like the Products list. sort = sku | label | title | pieces, dir = asc | desc."""
     params = {"q": q.strip(), "like": f"%{q.strip()}%", "lim": limit, "off": offset}
     where = (
         "(coalesce((select count(*) from product_kit_parts k where k.product_id = p.id), 0) >= 2 "
         " or coalesce(array_length(array_remove(regexp_split_to_array(btrim(coalesce(p.custom_label_sku, '')), 'xx', 'i'), ''), 1), 0) >= 2) "
         "and (:q = '' or p.title ilike :like or p.sku_display ilike :like or p.custom_label_sku ilike :like)"
     )
+    order_col = _KIT_SORTS.get(sort, _KIT_SORTS["title"])
+    order_dir = "desc" if dir == "desc" else "asc"
     total = db.execute(text(f"select count(*) from products p where {where}"), params).scalar() or 0
     rows = db.execute(
         text(
             "select p.id, p.sku_display as sku, p.title, p.custom_label_sku as label, "
             "(select count(*) from product_kit_parts k where k.product_id = p.id) as pieces_saved "
-            f"from products p where {where} order by p.title, p.id limit :lim offset :off"
+            f"from products p where {where} order by {order_col} {order_dir}, p.title, p.id limit :lim offset :off"
         ),
         params,
     ).all()
-    return {"total": int(total), "items": [{**dict(r._mapping), "pieces_saved": int(r.pieces_saved)} for r in rows]}
+    items = [{**dict(r._mapping), "pieces_saved": int(r.pieces_saved)} for r in rows]
+    # each kit's main photo, one query for the whole page
+    thumbs: dict = {}
+    if items:
+        for t in db.execute(
+            text(
+                "select distinct on (product_id) product_id, image_key, source_url from product_photos "
+                "where product_id = any(cast(:ids as bigint[])) and not coalesce(hidden, false) "
+                "order by product_id, is_primary desc, sort_order, id"
+            ),
+            {"ids": [i["id"] for i in items]},
+        ).all():
+            thumbs[t.product_id] = thumb_url(t.image_key) or t.source_url
+    for i in items:
+        i["thumb"] = thumbs.get(i["id"])
+    return {"total": int(total), "items": items}
 
 
 @router.get("/by-kit/{kit_id}")
