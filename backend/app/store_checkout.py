@@ -239,24 +239,49 @@ def checkout_start(
         raise HTTPException(400, "Please choose a shipping method")
     total = subtotal + option.cents  # tax, when switched on, is added by Stripe and recorded at payment
 
-    order = db.execute(
-        text(
-            "insert into orders (user_id, status, subtotal_cents, shipping_cents, tax_cents, total_cents, "
-            "customer_email, customer_name, shipping_address, payment_provider, notes) "
-            "values (cast(:uid as uuid), 'pending_payment', :sub, :ship, 0, :total, "
-            ":email, :name, cast(:addr as jsonb), 'stripe', :notes) returning id, order_number"
-        ),
-        {
-            "uid": user.user_id if user else None,
-            "sub": subtotal,
-            "ship": option.cents,
-            "total": total,
-            "email": email,
-            "name": addr["full_name"],
-            "addr": json.dumps(addr),
-            "notes": f"Shipping: {option.label}",
-        },
-    ).first()
+    order_params = {
+        "uid": user.user_id if user else None,
+        "sub": subtotal,
+        "ship": option.cents,
+        "total": total,
+        "email": email,
+        "name": addr["full_name"],
+        "addr": json.dumps(addr),
+        "notes": f"Shipping: {option.label}",
+    }
+    base_insert = (
+        "insert into orders (user_id, status, subtotal_cents, shipping_cents, tax_cents, total_cents, "
+        "customer_email, customer_name, shipping_address, payment_provider, notes{extra_cols}) "
+        "values (cast(:uid as uuid), 'pending_payment', :sub, :ship, 0, :total, "
+        ":email, :name, cast(:addr as jsonb), 'stripe', :notes{extra_vals}) returning id, order_number"
+    )
+    order = None
+    try:
+        # The website order's number is its EIO number, from the same sequence as eBay and Amazon orders. The number is reserved
+        # first, then the order is saved with it, then the reservation is pointed at the order. A savepoint keeps a refusal
+        # from the database from touching anything else.
+        with db.begin_nested():
+            seq = db.execute(
+                text(
+                    "insert into order_eio (channel, order_ref) values ('Website', 'pending-' || gen_random_uuid()::text) "
+                    "returning seq"
+                )
+            ).scalar()
+            eio = f"EIO-{int(seq):06d}"
+            order = db.execute(
+                text(base_insert.format(extra_cols=", order_number", extra_vals=", :onum")),
+                {**order_params, "onum": eio},
+            ).first()
+            if not order or order.order_number != eio:
+                raise RuntimeError("order number was not saved as the EIO number")
+            db.execute(
+                text("update order_eio set order_ref = :r where seq = :s"), {"r": eio, "s": seq}
+            )
+    except Exception:
+        log.exception("Could not give the new website order an EIO number; using the database's own number instead")
+        order = None
+    if order is None:
+        order = db.execute(text(base_insert.format(extra_cols="", extra_vals="")), order_params).first()
     db.execute(
         text(
             "insert into order_items (order_id, product_id, title, part_number, unit_price_cents, quantity) "
