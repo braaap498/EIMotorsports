@@ -1370,7 +1370,8 @@ with q as (
            where oi.order_id = o.id order by oi.product_id limit 1) as first_title,
          (select count(*) from order_items oi where oi.order_id = o.id)::int as line_count,
          o.customer_name as sub, o.id as web_id,
-         case when o.picked_at is not null then 'ship' else 'pick' end as status
+         case when o.picked_at is not null then 'ship' else 'pick' end as status,
+         null::text as ship_service, null::text as ship_name, null::text as ship_street1, null::text as ship_street2, null::text as ship_city, null::text as ship_state, null::text as ship_zip, null::text as ship_country, null::boolean as ship_via_hub
   from orders o
   where o.status = 'paid' and o.shipped_at is null
     and (:q = '' or o.order_number ilike :like or o.customer_name ilike :like
@@ -1381,7 +1382,8 @@ with q as (
          sum(l.quantity * coalesce(l.pieces_per_sale, 1))::int, min(coalesce(l.title, '')), count(*)::int, min(l.store), null::bigint,
          case when bool_or(o.shipped_at_ebay is not null) then 'shipped'
               when bool_and(l.state = 'dropship') then 'dropship'
-              else 'pick' end
+              else 'pick' end,
+         min(o.shipping_service), min(o.ship_name), min(o.ship_street1), min(o.ship_street2), min(o.ship_city), min(o.ship_state), min(o.ship_zip), min(o.ship_country), bool_or(o.ship_via_hub)
   from ebay_order_lines l
   join ebay_orders o on o.id = l.order_pk
   where (l.state = 'reserved' or (l.state = 'dropship' and o.shipped_at_ebay is null))
@@ -1393,7 +1395,8 @@ with q as (
          sum(l.quantity * coalesce(l.pieces_per_sale, 1))::int, min(coalesce(l.title, '')), count(*)::int, min(l.account), null::bigint,
          case when bool_or(o.shipped_at is not null) then 'shipped'
               when bool_and(l.state = 'dropship') then 'dropship'
-              else 'pick' end
+              else 'pick' end,
+         null::text, null::text, null::text, null::text, null::text, null::text, null::text, null::text, null::boolean
   from amazon_order_lines l
   join amazon_orders o on o.id = l.order_pk
   where not o.cancelled
@@ -1457,6 +1460,17 @@ def _held_for_shipping(db: Session) -> dict[str, list[str]]:
         )
         out[key] = [r.note or f"Buyer chose {r.ship_service or 'a shipping service'}. Choose our own stock, or drop ship and set the shipping."]
     return out
+
+
+def _ship_of(r) -> Optional[dict]:
+    """Shipping method the buyer paid for + where it goes, for an eBay order (other channels: None)."""
+    if r.channel != "eBay":
+        return None
+    return {
+        "service": r.ship_service, "name": r.ship_name, "street1": r.ship_street1, "street2": r.ship_street2,
+        "city": r.ship_city, "state": r.ship_state, "zip": r.ship_zip, "country": r.ship_country,
+        "via_hub": bool(r.ship_via_hub),
+    }
 
 
 @router.get("/queue")
@@ -1560,6 +1574,7 @@ def order_queue(
                 "urgent": k in urgent,
                 "urgent_reasons": urgent.get(k, []),
                 "decision": decided.get(k),
+                "ship": _ship_of(r),
             }
         )
     return {"total": int(main_total or 0) + len(pinned), "channels": ["Website", "eBay", "Amazon"], "items": items}

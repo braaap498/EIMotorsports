@@ -24,6 +24,36 @@ import { beep } from "./shared";
      above the list in red until a person approves a drop ship or chooses our own stock. Recording the choice does not
      place the distributor order. */
 
+type ShipInfo = {
+  service: string | null;
+  name: string | null;
+  street1: string | null;
+  street2: string | null;
+  city: string | null;
+  state: string | null;
+  zip: string | null;
+  country: string | null;
+  via_hub: boolean;
+};
+
+/** eBay's service code ("USPSPriority") as words ("USPS Priority"). */
+function serviceName(code: string | null): string {
+  if (!code) return "";
+  return code.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").replace(/_/g, " ");
+}
+
+/** Ship-to address as printable lines: name, street(s), "City, ST 12345", country when not the US. */
+function addressLines(s: ShipInfo): string[] {
+  const out: string[] = [];
+  if (s.name) out.push(s.name);
+  if (s.street1) out.push(s.street1);
+  if (s.street2) out.push(s.street2);
+  const cityLine = [s.city, [s.state, s.zip].filter(Boolean).join(" ")].filter(Boolean).join(", ");
+  if (cityLine) out.push(cityLine);
+  if (s.country && s.country.toUpperCase() !== "US") out.push(s.country);
+  return out;
+}
+
 type Row = {
   channel: string;
   order_ref: string;
@@ -40,6 +70,7 @@ type Row = {
   urgent: boolean; // waiting for a person to decide: drop ship or our own stock
   urgent_reasons: string[];
   decision: { decision: "dropship" | "stock"; by: string; at: string } | null;
+  ship: ShipInfo | null; // eBay orders only: the shipping method the buyer paid for and where it goes
 };
 type Resp = { total: number; channels: string[]; items: Row[] };
 
@@ -72,6 +103,7 @@ export default function OrderQueue({ active }: { active: boolean }) {
   const [bulkBusy, setBulkBusy] = useState(false);
   const [okMsg, setOkMsg] = useState<string | null>(null);
   const scanRef = useRef<HTMLInputElement>(null);
+  const addrState = useRef<"idle" | "busy" | "done">("idle");
   const openRef = useRef<Row | null>(null);
   openRef.current = open;
 
@@ -88,6 +120,23 @@ export default function OrderQueue({ active }: { active: boolean }) {
       const here = new Set(r.items.filter((i) => i.channel === "eBay").map((i) => i.order_ref));
       setSelected((prev) => (prev.size === 0 ? prev : new Set([...prev].filter((id) => here.has(id)))));
       if (r.channels?.length) setChannels(r.channels);
+      // eBay orders saved before the address was kept: ask eBay for it (40 at a time), then re-read the list. Runs in the
+      // background; stops when eBay has nothing more to fill in, so the 15 second refresh never loops on it.
+      if (addrState.current === "idle" && r.items.some((i) => i.ship && !i.ship.street1)) {
+        addrState.current = "busy";
+        void (async () => {
+          try {
+            const b = await api<{ updated: number }>("/inventory/ebay-orders/backfill-address", { method: "POST" });
+            addrState.current = b.updated > 0 ? "idle" : "done";
+            if (b.updated > 0) {
+              const r2 = await api<Resp>(`/inventory/queue?${p.toString()}`);
+              setRows(r2.items);
+            }
+          } catch {
+            addrState.current = "done"; // the address stays blank; Refresh tracking on the order also fills it in
+          }
+        })();
+      }
     } catch (e) {
       setMsg(errMsg(e));
     } finally {
@@ -380,13 +429,14 @@ export default function OrderQueue({ active }: { active: boolean }) {
 
       <div className="overflow-x-auto rounded border border-gray-200 bg-white">
         {/* fixed column widths, sized for the longest content, so nothing shifts from page to page */}
-        <table className="w-full min-w-[98rem] table-fixed text-left text-sm">
+        <table className="w-full min-w-[114rem] table-fixed text-left text-sm">
           <colgroup>
             {isAdmin && <col className="w-[2.5rem]" />} {/* tick box (admin only) */}
             <col className="w-[7rem]" /> {/* Date (date, time under it) */}
             <col className="w-[7rem]" /> {/* Channel */}
             <col className="w-[11rem]" /> {/* Order # */}
             <col /> {/* Items: takes the rest */}
+            <col className="w-[16rem]" /> {/* Ship via / Ship to */}
             <col className="w-[5rem]" /> {/* Units */}
             <col className="w-[12rem]" /> {/* Fulfillment source */}
             <col className="w-[16rem]" /> {/* Status */}
@@ -412,6 +462,7 @@ export default function OrderQueue({ active }: { active: boolean }) {
               <th className="whitespace-nowrap px-3 py-2">Channel</th>
               <th className="whitespace-nowrap px-3 py-2">Order #</th>
               <th className="whitespace-nowrap px-3 py-2">Items</th>
+              <th className="whitespace-nowrap px-3 py-2">Ship via / Ship to</th>
               <th className="whitespace-nowrap px-3 py-2">Units</th>
               <th className="whitespace-nowrap px-3 py-2">Fulfillment source</th>
               <th className="whitespace-nowrap px-3 py-2">Status</th>
@@ -483,6 +534,25 @@ export default function OrderQueue({ active }: { active: boolean }) {
                         ⚠ {t}
                       </div>
                     ))}
+                  </td>
+                  <td className="px-3 py-2 align-top text-xs">
+                    {r.ship ? (
+                      <>
+                        <div className="text-sm font-semibold text-gray-900">{serviceName(r.ship.service) || "Shipping method not available"}</div>
+                        {r.ship.via_hub && <div className="font-medium text-amber-700">Via eBay shipping center</div>}
+                        {addressLines(r.ship).length > 0 ? (
+                          <address className="mt-1 not-italic leading-snug text-gray-700">
+                            {addressLines(r.ship).map((t, i) => (
+                              <div key={i} className="break-words">{t}</div>
+                            ))}
+                          </address>
+                        ) : (
+                          <div className="mt-1 text-gray-400">Address not loaded yet</div>
+                        )}
+                      </>
+                    ) : (
+                      <span className="text-gray-400">—</span>
+                    )}
                   </td>
                   <td className="px-3 py-2">{r.units}</td>
                   <td className="whitespace-nowrap px-3 py-2">
@@ -560,7 +630,7 @@ export default function OrderQueue({ active }: { active: boolean }) {
             })}
             {rows.length === 0 && (
               <tr>
-                <td colSpan={isAdmin ? 9 : 8} className="px-3 py-6 text-center text-gray-500">
+                <td colSpan={isAdmin ? 10 : 9} className="px-3 py-6 text-center text-gray-500">
                   {loading ? "Loading…" : q || channel ? "No orders match." : "No orders waiting. Everything has been picked and shipped."}
                 </td>
               </tr>
