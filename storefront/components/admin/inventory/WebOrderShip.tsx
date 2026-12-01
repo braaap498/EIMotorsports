@@ -156,14 +156,14 @@ export default function WebOrderShip({
   }
 
   // units of an item still to pick before this session's scans; for a kit this is the number of kits the pieces must cover
-  const toPick = (i: Item) => i.ordered - i.shipped_before;
+  const pickUnits = (i: Item) => i.ordered - i.shipped_before;
   const kitOf = (i: Item) => (i.product_id != null && (kitParts[i.product_id]?.length ?? 0) > 0 ? kitParts[i.product_id] : null);
   // a kit counts as scanned (all its units) only when every piece is done
   const scannedEff: Record<number, number> = { ...scanned };
   if (order)
     for (const i of order.items) {
       const parts = kitOf(i);
-      if (parts && i.product_id != null) scannedEff[i.product_id] = kitDone(parts, toPick(i), kitProg[i.product_id] ?? {}) ? toPick(i) : 0;
+      if (parts && i.product_id != null) scannedEff[i.product_id] = kitDone(parts, pickUnits(i), kitProg[i.product_id] ?? {}) ? pickUnits(i) : 0;
     }
   const left = (i: Item) => (i.product_id == null ? 0 : i.ordered - i.shipped_before - (scannedEff[i.product_id] ?? 0));
   const scannable = order ? order.items.filter((i) => i.product_id != null) : [];
@@ -241,7 +241,7 @@ export default function WebOrderShip({
       }
       if (!item || left(item) === 0) {
         // not a plain line that still needs this part: it may be a piece of a kit on the order
-        const kits = order.items.filter((i) => kitOf(i)).map((i) => ({ kitId: i.product_id as number, units: toPick(i) }));
+        const kits = order.items.filter((i) => kitOf(i)).map((i) => ({ kitId: i.product_id as number, units: pickUnits(i) }));
         const hit = scanIntoKit(kits, kitParts, kitProg, r.product.id, perScan, !!manualProduct);
         if (hit && "error" in hit) {
           beep(false);
@@ -704,13 +704,13 @@ export default function WebOrderShip({
                       {done ? <Badge tone="green">done</Badge> : <Badge tone="amber">{left(i)} to go</Badge>}
                     </div>
                   </div>
-                  {stage === "pick" && i.product_id != null && toPick(i) > 0 && kitOf(i) && (
+                  {stage === "pick" && i.product_id != null && pickUnits(i) > 0 && kitOf(i) && (
                     <div className="mt-2 pl-[68px]">
                       <KitPieceList
                         kitId={i.product_id}
                         kitSku={i.sku ?? ""}
                         kitTitle={i.title}
-                        units={toPick(i)}
+                        units={pickUnits(i)}
                         parts={kitOf(i)!}
                         prog={kitProg[i.product_id] ?? {}}
                         onChange={(next) => setKitProg((k) => ({ ...k, [i.product_id as number]: next }))}
