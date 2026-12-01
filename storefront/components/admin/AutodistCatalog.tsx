@@ -657,7 +657,7 @@ export default function AutodistCatalog({ hasData, search }: { hasData: boolean;
                   {data.rows.map((r) => (
                     <tr
                       key={r.id}
-                      className={`cursor-pointer align-top hover:bg-gray-50 ${r.active ? "" : "text-gray-400"}`}
+                      className={`cursor-pointer align-middle hover:bg-gray-50 ${r.active ? "" : "text-gray-400"}`}
                       onClick={() => void openDetail(r.id)}
                     >
                       <td className="py-1 pr-2">
@@ -668,7 +668,7 @@ export default function AutodistCatalog({ hasData, search }: { hasData: boolean;
                             alt=""
                             loading="lazy"
                             referrerPolicy="no-referrer"
-                            className="h-9 w-9 rounded border border-gray-100 bg-white object-contain"
+                            className="block h-9 w-9 rounded border border-gray-100 bg-white object-contain"
                             onError={(e) => {
                               (e.currentTarget as HTMLImageElement).style.visibility = "hidden";
                             }}

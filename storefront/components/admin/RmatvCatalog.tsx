@@ -659,6 +659,9 @@ export default function RmatvCatalog({ hasData, version }: { hasData: boolean; v
         {data && (
           <>
             {data.total > limit && <Pager total={data.total} limit={limit} offset={offset} onChange={setOffset} />}
+            {data.rows.some((r) => r.map_price != null) && (
+              <p className="text-xs text-gray-500">* After a List price means it is the MAP price (minimum advertised price): Rocky Mountain's list price for that part is its MAP, not its MSRP.</p>
+            )}
             <div className="overflow-x-auto">
               {/* fixed layout: every column keeps the same width on every page and filter; the name takes what is left */}
               <table className="w-full min-w-[88rem] table-fixed text-left text-xs">
@@ -674,7 +677,7 @@ export default function RmatvCatalog({ hasData, version }: { hasData: boolean; v
                     <Th k="sku">SKU</Th>
                     <Th k="mfr">Mfr no.</Th>
                     <Th k="name">Name</Th>
-                    <Th k="list" right>List</Th>
+                    <Th k="list" right title="* = MAP price (minimum advertised price)">List</Th>
                     <Th k="cost" right>Cost</Th>
                     <Th k="margin_pct" right title="(list − cost) / list">Margin</Th>
                     <Th k="stock" right title="At Rocky Mountain: Utah + Kentucky total (UT / KY shown under it); 10+ counts as 10">Stock</Th>
@@ -687,7 +690,7 @@ export default function RmatvCatalog({ hasData, version }: { hasData: boolean; v
                   {data.rows.map((r) => (
                     <tr
                       key={r.id}
-                      className={`cursor-pointer align-top hover:bg-gray-50 ${r.active ? "" : "text-gray-400"}`}
+                      className={`cursor-pointer align-middle hover:bg-gray-50 ${r.active ? "" : "text-gray-400"}`}
                       onClick={() => void openDetail(r.id)}
                     >
                       <td className="py-1 pr-2">
@@ -698,7 +701,7 @@ export default function RmatvCatalog({ hasData, version }: { hasData: boolean; v
                             alt=""
                             loading="lazy"
                             referrerPolicy="no-referrer"
-                            className="h-9 w-9 rounded border border-gray-100 bg-white object-contain"
+                            className="block h-9 w-9 rounded border border-gray-100 bg-white object-contain"
                             onError={(e) => {
                               (e.currentTarget as HTMLImageElement).style.visibility = "hidden";
                             }}
