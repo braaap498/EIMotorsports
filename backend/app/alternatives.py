@@ -8,6 +8,7 @@ in every kit that uses the part. The pair is stored once and works both ways. qt
   - When a picker swaps a piece at pick time, the ALTERNATIVE's quantity drops and the original is left unchanged (stock.take_kit_components).
 """
 import logging
+import re
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -122,6 +123,34 @@ def list_for_product(product_id: int = Query(...), db: Session = Depends(get_db)
     return {"items": [dict(r._mapping) for r in alternatives_of(db, product_id)]}
 
 
+def _label_parts(label) -> list[str]:
+    """The parts written in a kit's custom label (joined by "xx", any letter case)."""
+    return [t.strip() for t in re.split(r"xx", (label or "").strip(), flags=re.I) if t.strip()]
+
+
+@router.get("/kits")
+@needs("inventory.ship")
+def list_kits(q: str = Query("", max_length=100), limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0), db: Session = Depends(get_db)):
+    """ONLY kits, for the Alternatives screen: a product whose custom label lists two or more parts joined by "xx", or that has two or more
+    saved kit pieces. pieces_saved = how many pieces are saved on it (0 means the label says kit but the pieces were never saved)."""
+    params = {"q": q.strip(), "like": f"%{q.strip()}%", "lim": limit, "off": offset}
+    where = (
+        "(coalesce((select count(*) from product_kit_parts k where k.product_id = p.id), 0) >= 2 "
+        " or coalesce(array_length(array_remove(regexp_split_to_array(btrim(coalesce(p.custom_label_sku, '')), 'xx', 'i'), ''), 1), 0) >= 2) "
+        "and (:q = '' or p.title ilike :like or p.sku_display ilike :like or p.custom_label_sku ilike :like)"
+    )
+    total = db.execute(text(f"select count(*) from products p where {where}"), params).scalar() or 0
+    rows = db.execute(
+        text(
+            "select p.id, p.sku_display as sku, p.title, p.custom_label_sku as label, "
+            "(select count(*) from product_kit_parts k where k.product_id = p.id) as pieces_saved "
+            f"from products p where {where} order by p.title, p.id limit :lim offset :off"
+        ),
+        params,
+    ).all()
+    return {"total": int(total), "items": [{**dict(r._mapping), "pieces_saved": int(r.pieces_saved)} for r in rows]}
+
+
 @router.get("/by-kit/{kit_id}")
 @needs("inventory.ship")
 def by_kit(kit_id: int, db: Session = Depends(get_db)):
@@ -132,7 +161,8 @@ def by_kit(kit_id: int, db: Session = Depends(get_db)):
         text("select id, part_number, quantity from product_kit_parts where product_id = :k order by sort_order, id"), {"k": kit_id}
     ).all()
     if len(lines) < 2:
-        return {"kit_id": kit_id, "is_kit": False, "parts": []}
+        label = db.execute(text("select custom_label_sku from products where id = :k"), {"k": kit_id}).scalar()
+        return {"kit_id": kit_id, "is_kit": False, "parts": [], "label": label, "label_parts": _label_parts(label), "pieces_saved": len(lines)}
     out = []
     for ln in lines:
         stock = stock_products_for_kit_part(db, ln.id)
