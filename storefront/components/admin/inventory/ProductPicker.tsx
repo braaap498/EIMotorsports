@@ -15,6 +15,16 @@ export type PickRow = {
   thumb?: string | null;
 };
 
+type SortKey = "sku" | "title" | "bin" | "qty" | "barcodes";
+// Column heading -> the field the server sorts by (same click-to-sort behaviour as the Products list).
+const COLUMNS: { key: SortKey; label: string }[] = [
+  { key: "sku", label: "SKU" },
+  { key: "title", label: "Part" },
+  { key: "bin", label: "Bin/Shelf" },
+  { key: "qty", label: "On hand" },
+  { key: "barcodes", label: "Barcodes" },
+];
+
 /**
  * Search by title, SKU, part number, distributor SKU, bin or any linked barcode, then click the product.
  * With `browse`, the parts are listed (A to Z) before anything is typed, and typing narrows the list.
@@ -41,6 +51,8 @@ export default function ProductPicker({
   const [offset, setOffset] = useState(0); // paged mode: where the current page starts
   const [total, setTotal] = useState(0);
   const [exact, setExact] = useState(false); // only parts where the whole text equals a SKU, part number, distributor SKU, bin or barcode
+  const [sort, setSort] = useState<SortKey>("title");
+  const [dir, setDir] = useState<"asc" | "desc">("asc");
   const topRef = useRef<HTMLDivElement>(null);
   const firstOffset = useRef(true);
 
@@ -50,7 +62,7 @@ export default function ProductPicker({
     setError("");
     try {
       const r = await api<{ items: PickRow[]; total?: number }>(
-        `/inventory/products/search?q=${encodeURIComponent(term)}&limit=${MAX_RESULTS}&offset=${offset}${exact ? "&exact=true" : ""}`,
+        `/inventory/products/search?q=${encodeURIComponent(term)}&limit=${MAX_RESULTS}&offset=${offset}${exact ? "&exact=true" : ""}&sort=${sort}&dir=${dir}`,
       );
       if (id !== seq.current) return;
       setTotal(r.total ?? r.items.length);
@@ -72,7 +84,16 @@ export default function ProductPicker({
     const h = setTimeout(() => fetchRows(t, start), t && start === 0 ? 300 : 0); // wait while typing, but not when turning a page
     return () => clearTimeout(h);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, browse, paged, offset, exact]);
+  }, [q, browse, paged, offset, exact, sort, dir]);
+
+  function clickSort(key: SortKey) {
+    if (sort === key) setDir(dir === "asc" ? "desc" : "asc");
+    else {
+      setSort(key);
+      setDir("asc");
+    }
+    setOffset(0);
+  }
 
   // after turning a page, bring the top of the list back into view
   useEffect(() => {
@@ -136,11 +157,19 @@ export default function ProductPicker({
           <table className="w-full min-w-[40rem] text-left text-sm">
             <thead className="bg-gray-50 text-xs uppercase text-gray-500">
               <tr>
-                <th className="px-3 py-2">SKU</th>
-                <th className="px-3 py-2">Part</th>
-                <th className="px-3 py-2">Bin/Shelf</th>
-                <th className="px-3 py-2">On hand</th>
-                <th className="px-3 py-2">Barcodes</th>
+                {COLUMNS.map((c) => (
+                  <th key={c.key} className="px-3 py-2" aria-sort={sort === c.key ? (dir === "asc" ? "ascending" : "descending") : "none"}>
+                    <button
+                      type="button"
+                      className={`inline-flex items-center gap-1 whitespace-nowrap text-left uppercase hover:text-gray-900 ${sort === c.key ? "text-gray-900" : ""}`}
+                      onClick={() => clickSort(c.key)}
+                      title={`Sort by ${c.label.toLowerCase()}`}
+                    >
+                      <span>{c.label}</span>
+                      <span className={`shrink-0 text-[10px] ${sort === c.key ? "" : "text-gray-300"}`}>{sort === c.key ? (dir === "asc" ? "▲" : "▼") : "▲▼"}</span>
+                    </button>
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">

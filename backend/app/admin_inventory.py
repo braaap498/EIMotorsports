@@ -259,6 +259,8 @@ def search_products(
     limit: int = Query(25, le=50),
     offset: int = Query(0, ge=0),
     exact: bool = Query(False, description="the whole text must equal a title, SKU, part number, distributor SKU, bin or barcode"),
+    sort: str = Query("title", description="sku | title | bin | qty | barcodes"),
+    dir: str = Query("asc", description="asc | desc"),
     db: Session = Depends(get_db),
 ):
     # An empty q lists every product A to Z (the Barcodes & labels picker shows that before anything is typed).
@@ -296,11 +298,20 @@ def search_products(
         text(f"select count(*) from products p where {where}"),
         {k: v for k, v in params.items() if k not in ("limit", "offset")},
     ).scalar() or 0
+    sorts = {
+        "sku": "p.sku_display",
+        "title": "lower(p.title)",
+        "bin": "lower(coalesce(p.bin_location, ''))",
+        "qty": "p.quantity_on_hand",
+        "barcodes": "barcode_count",
+    }
+    order_col = sorts.get(sort, sorts["title"])
+    order_dir = "desc" if dir == "desc" else "asc"
     rows = db.execute(
         text(
             "select p.id, p.sku_display as sku, p.title, p.quantity_on_hand, p.bin_location, "
             "       (select count(*) from product_barcodes b where b.product_id = p.id) as barcode_count "
-            f"from products p where {where} order by p.title, p.id limit :limit offset :offset"
+            f"from products p where {where} order by {order_col} {order_dir}, p.title, p.id limit :limit offset :offset"
         ),
         params,
     ).all()
