@@ -121,6 +121,10 @@ def _ensure_tracking_cols(db: Session) -> None:
     db.execute(text("alter table ebay_orders add column if not exists tracking_number text"))
     db.execute(text("alter table ebay_orders add column if not exists tracking_carrier text"))
     db.execute(text("alter table ebay_orders add column if not exists tracking_checked_at timestamptz"))
+    # Ship-to address for the label (separate from buyer_state / buyer_zip / buyer_country, which feed sales analytics)
+    for col in ("ship_name", "ship_street1", "ship_street2", "ship_city", "ship_state", "ship_zip", "ship_country"):
+        db.execute(text(f"alter table ebay_orders add column if not exists {col} text"))
+    db.execute(text("alter table ebay_orders add column if not exists ship_via_hub boolean"))
     db.commit()
     _tracking_ready = True
 
@@ -172,8 +176,22 @@ def _parse_orders(root: ET.Element) -> list[dict]:
             if when and (refunded_at is None or when > refunded_at):
                 refunded_at = when
         trk_no, trk_carrier = _tracking_of(o)
+        # Where the parcel goes. Global Shipping Program / international orders are sent to eBay's shipping partner
+        # first: for those the label address is the partner's, so that is what is saved (and flagged).
+        hub = (_t(o, "IsMultiLegShipping").lower() == "true") and bool(
+            _t(o, "MultiLegShippingDetails/SellerShipmentToLogisticsProvider/ShipToAddress/Street1")
+        )
+        ap = "MultiLegShippingDetails/SellerShipmentToLogisticsProvider/ShipToAddress" if hub else "ShippingAddress"
         out.append(
             {
+                "ship_name": _t(o, f"{ap}/Name")[:120] or None,
+                "street1": _t(o, f"{ap}/Street1")[:160] or None,
+                "street2": _t(o, f"{ap}/Street2")[:160] or None,
+                "city": _t(o, f"{ap}/CityName")[:80] or None,
+                "ship_state": _t(o, f"{ap}/StateOrProvince")[:40] or None,
+                "ship_zip": _t(o, f"{ap}/PostalCode")[:20] or None,
+                "ship_country": _t(o, f"{ap}/Country")[:60] or None,
+                "via_hub": hub,
                 "tracking_number": trk_no,
                 "tracking_carrier": trk_carrier,
                 "refund": refund,
@@ -464,9 +482,11 @@ def _save_order(db: Session, store: str, o: dict, channel_id: Optional[int], ski
             insert into ebay_orders (store, ebay_order_id, ebay_status, paid_at, created_at_ebay, modified_at_ebay,
                                      shipped_at_ebay, buyer_state, buyer_zip, shipping_charged, total, cancelled,
                                      refund_total, refunded_at, buyer_username, buyer_country, shipping_service, tax_total,
-                                     tracking_number, tracking_carrier)
+                                     tracking_number, tracking_carrier,
+                                     ship_name, ship_street1, ship_street2, ship_city, ship_state, ship_zip, ship_country,
+                                     ship_via_hub)
             values (:s, :o, :st, :paid, :cr, :mod, :sh, :bs, :bz, :sc, :tot, :can, :rf, :rfat, :bu, :bc, :sv, :tx,
-                    :tn, :tc)
+                    :tn, :tc, :sn, :s1, :s2, :ci, :sst, :szip, :sco, :hub)
             on conflict (store, ebay_order_id) do update set
               ebay_status = excluded.ebay_status,
               paid_at = coalesce(excluded.paid_at, ebay_orders.paid_at),
@@ -485,6 +505,14 @@ def _save_order(db: Session, store: str, o: dict, channel_id: Optional[int], ski
               tax_total = case when excluded.tax_total > 0 then excluded.tax_total else ebay_orders.tax_total end,
               tracking_number = coalesce(excluded.tracking_number, ebay_orders.tracking_number),
               tracking_carrier = coalesce(excluded.tracking_carrier, ebay_orders.tracking_carrier),
+              ship_name = coalesce(excluded.ship_name, ebay_orders.ship_name),
+              ship_street1 = coalesce(excluded.ship_street1, ebay_orders.ship_street1),
+              ship_street2 = coalesce(excluded.ship_street2, ebay_orders.ship_street2),
+              ship_city = coalesce(excluded.ship_city, ebay_orders.ship_city),
+              ship_state = coalesce(excluded.ship_state, ebay_orders.ship_state),
+              ship_zip = coalesce(excluded.ship_zip, ebay_orders.ship_zip),
+              ship_country = coalesce(excluded.ship_country, ebay_orders.ship_country),
+              ship_via_hub = coalesce(excluded.ship_via_hub, ebay_orders.ship_via_hub),
               updated_at = now()
             returning id
             """
@@ -495,6 +523,8 @@ def _save_order(db: Session, store: str, o: dict, channel_id: Optional[int], ski
             "can": cancelled, "rf": o["refund"], "rfat": o["refunded_at"],
             "bu": o["buyer"], "bc": o["country"], "sv": o["ship_service"], "tx": o["tax"],
             "tn": o.get("tracking_number"), "tc": o.get("tracking_carrier"),
+            "sn": o.get("ship_name"), "s1": o.get("street1"), "s2": o.get("street2"), "ci": o.get("city"),
+            "sst": o.get("ship_state"), "szip": o.get("ship_zip"), "sco": o.get("ship_country"), "hub": o.get("via_hub"),
         },
     ).first()
     order_pk = row.id
@@ -1450,7 +1480,9 @@ def _query_lines(
                    coalesce(l.pieces_per_sale, 1) as pieces_per_sale, l.quantity * coalesce(l.pieces_per_sale, 1) as units,
                    l.unit_price, l.state, l.product_id, p.sku_display as sku, coalesce(l.sale_date, l.created_at) as sale_date,
                    o.id as order_pk, o.cancelled, o.refund_total, o.shipped_at_ebay, o.tracking_number,
-                   o.tracking_carrier, o.shipping_service
+                   o.tracking_carrier, o.shipping_service,
+                   o.ship_name, o.ship_street1, o.ship_street2, o.ship_city, o.ship_state,
+                   o.ship_zip, o.ship_country, o.ship_via_hub
             from ebay_order_lines l
             join ebay_orders o on o.id = l.order_pk
             left join products p on p.id = l.product_id
@@ -1484,6 +1516,60 @@ def _order_row(db: Session, order_pk: int):
     return r
 
 
+_ADDR_UPDATE = (
+    "update ebay_orders set ship_name = coalesce(:n, ship_name), ship_street1 = coalesce(:s1, ship_street1), "
+    "ship_street2 = coalesce(:s2, ship_street2), ship_city = coalesce(:c, ship_city), "
+    "ship_state = coalesce(:st, ship_state), ship_zip = coalesce(:z, ship_zip), "
+    "ship_country = coalesce(:co, ship_country), ship_via_hub = coalesce(:h, ship_via_hub), "
+    "shipping_service = coalesce(:sv, shipping_service) where id = :i"
+)
+
+
+def _address_params(o: dict, order_pk: int) -> dict:
+    return {
+        "n": o.get("ship_name"), "s1": o.get("street1"), "s2": o.get("street2"), "c": o.get("city"),
+        "st": o.get("ship_state"), "z": o.get("ship_zip"), "co": o.get("ship_country"), "h": o.get("via_hub"),
+        "sv": o.get("ship_service"), "i": order_pk,
+    }
+
+
+@ship_router.post("/backfill-address")
+@needs("inventory.ship")
+def backfill_address(db: Session = Depends(get_db)):
+    """Orders still waiting to be picked that were saved before the ship-to address was kept: ask eBay for the address
+    of up to 40 of them (20 per call) and save it. The Pick & ship screen calls this by itself when it sees one."""
+    _ensure_tracking_cols(db)
+    rows = db.execute(
+        text(
+            "select distinct o.id, o.store, o.ebay_order_id from ebay_orders o "
+            "join ebay_order_lines l on l.order_pk = o.id "
+            "where l.state = 'reserved' and not o.cancelled and o.ship_street1 is null limit 40"
+        )
+    ).all()
+    by_store: dict[str, list] = {}
+    for r in rows:
+        by_store.setdefault(r.store, []).append(r)
+    done = 0
+    for st, items in by_store.items():
+        for i in range(0, len(items), 20):
+            chunk = items[i : i + 20]
+            ids = "".join(f"<OrderID>{escape(r.ebay_order_id)}</OrderID>" for r in chunk)
+            root = _trading(
+                db, st, "GetOrders",
+                f"<DetailLevel>ReturnAll</DetailLevel><OrderIDArray>{ids}</OrderIDArray><OrderRole>Seller</OrderRole>",
+            )
+            if _failed(root):
+                raise HTTPException(502, _first_message(root))
+            got = {o["id"]: o for o in _parse_orders(root)}
+            for r in chunk:
+                o = got.get(r.ebay_order_id)
+                if o and o.get("street1"):
+                    db.execute(text(_ADDR_UPDATE), _address_params(o, r.id))
+                    done += 1
+            db.commit()
+    return {"updated": done}
+
+
 @ship_router.post("/orders/{order_pk}/refresh-tracking")
 @router.post("/orders/{order_pk}/refresh-tracking")
 @needs("inventory.ship")
@@ -1510,6 +1596,8 @@ def refresh_tracking(order_pk: int, db: Session = Depends(get_db)):
         ),
         {"tn": found["tracking_number"], "tc": found["tracking_carrier"], "sh": found["shipped"], "i": order_pk},
     )
+    if found.get("street1"):
+        db.execute(text(_ADDR_UPDATE), _address_params(found, order_pk))
     db.commit()
     return {
         "tracking_number": found["tracking_number"] or od.tracking_number,

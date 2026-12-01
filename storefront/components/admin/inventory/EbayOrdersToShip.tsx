@@ -21,7 +21,33 @@ type Line = OrderLike & {
   sku: string | null;
   product_id: number | null;
   sale_date: string | null;
+  ship_name: string | null;
+  ship_street1: string | null;
+  ship_street2: string | null;
+  ship_city: string | null;
+  ship_state: string | null;
+  ship_zip: string | null;
+  ship_country: string | null;
+  ship_via_hub: boolean | null;
 };
+
+/** eBay's service code ("USPSPriority", "UPSGround") as words ("USPS Priority", "UPS Ground"). */
+function serviceName(code: string | null): string {
+  if (!code) return "";
+  return code.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").replace(/_/g, " ");
+}
+
+/** Ship-to address as printable lines: name, street(s), "City, ST 12345", country when not the US. */
+function addressLines(l: Line): string[] {
+  const out: string[] = [];
+  if (l.ship_name) out.push(l.ship_name);
+  if (l.ship_street1) out.push(l.ship_street1);
+  if (l.ship_street2) out.push(l.ship_street2);
+  const cityLine = [l.ship_city, [l.ship_state, l.ship_zip].filter(Boolean).join(" ")].filter(Boolean).join(", ");
+  if (cityLine) out.push(cityLine);
+  if (l.ship_country && l.ship_country.toUpperCase() !== "US") out.push(l.ship_country);
+  return out;
+}
 
 const LIMIT = 50;
 
@@ -46,6 +72,7 @@ export default function EbayOrdersToShip({
   const [offset, setOffset] = useState(0);
   const [q, setQ] = useState(initialQ);
   const [qInput, setQInput] = useState(initialQ);
+  const backfilled = useRef(false);
   const emptyRef = useRef(onEmpty);
   emptyRef.current = onEmpty;
   const [msg, setMsg] = useState<string | null>(null);
@@ -60,6 +87,19 @@ export default function EbayOrdersToShip({
       setLines(r.items);
       setTotal(r.total);
       if (r.items.length === 0) emptyRef.current?.();
+      /* Orders saved before the address was kept: ask eBay for it once, then show it. A failure here is not shown. */
+      if (!backfilled.current && r.items.some((x) => !x.ship_street1 && !x.cancelled)) {
+        backfilled.current = true;
+        try {
+          const b = await api<{ updated: number }>("/inventory/ebay-orders/backfill-address", { method: "POST" });
+          if (b.updated > 0) {
+            const r2 = await api<{ total: number; items: Line[] }>(`/inventory/ebay-orders/lines?${p.toString()}`);
+            setLines(r2.items);
+          }
+        } catch {
+          /* the address stays blank; Refresh tracking on the order also fills it in */
+        }
+      }
     } catch (e) {
       setMsg(errMsg(e));
     } finally {
@@ -113,7 +153,7 @@ export default function EbayOrdersToShip({
 
       <div className="overflow-x-auto rounded border border-gray-200 bg-white">
         {/* fixed column widths, sized for the longest content, so nothing shifts from page to page */}
-        <table className="w-full min-w-[90rem] table-fixed text-left text-sm">
+        <table className="w-full min-w-[105rem] table-fixed text-left text-sm">
           <colgroup>
             <col className="w-[11.5rem]" />
             <col className="w-[10rem]" />
@@ -121,6 +161,7 @@ export default function EbayOrdersToShip({
             <col className="w-[19rem]" /> {/* Custom label: room for a 3-part kit label; a longer one wraps instead of being cut off */}
             <col />
             <col className="w-[4rem]" />
+            <col className="w-[15rem]" /> {/* Ship via / Ship to */}
             <col className="w-[17rem]" />
           </colgroup>
           <thead className="bg-gray-50 text-xs uppercase text-gray-500">
@@ -131,6 +172,7 @@ export default function EbayOrdersToShip({
               <th className="whitespace-nowrap px-3 py-2">Custom label</th>
               <th className="whitespace-nowrap px-3 py-2">Title</th>
               <th className="whitespace-nowrap px-3 py-2">Qty</th>
+              <th className="whitespace-nowrap px-3 py-2">Ship via / Ship to</th>
               <th className="whitespace-nowrap px-3 py-2">Fulfillment</th>
             </tr>
           </thead>
@@ -158,6 +200,19 @@ export default function EbayOrdersToShip({
                     </div>
                   )}
                 </td>
+                <td className="px-3 py-2 align-top text-xs">
+                  <div className="text-sm font-semibold text-gray-900">{serviceName(l.shipping_service) || "Shipping method not available"}</div>
+                  {l.ship_via_hub && <div className="font-medium text-amber-700">Via eBay shipping center</div>}
+                  {addressLines(l).length > 0 ? (
+                    <address className="mt-1 not-italic leading-snug text-gray-700">
+                      {addressLines(l).map((t, i) => (
+                        <div key={i} className="break-words">{t}</div>
+                      ))}
+                    </address>
+                  ) : (
+                    <div className="mt-1 text-gray-400">Address not loaded yet</div>
+                  )}
+                </td>
                 <td className="px-3 py-2">
                   <div className="space-y-1.5">
                     <OrderShipControls o={l} onPatch={(p) => patchOrder(l.order_pk, p)} onError={setMsg} />
@@ -169,7 +224,7 @@ export default function EbayOrdersToShip({
             ))}
             {lines.length === 0 && (
               <tr>
-                <td colSpan={7} className="px-3 py-6 text-center text-gray-500">
+                <td colSpan={8} className="px-3 py-6 text-center text-gray-500">
                   {loading ? "Loading…" : "No eBay orders waiting. Everything set aside has been picked or released."}
                 </td>
               </tr>
