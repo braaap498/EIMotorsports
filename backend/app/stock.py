@@ -81,6 +81,11 @@ def _alt_units_sql(k: str, p: str, excl: str | None = None) -> str:
         f"  and p2.id <> {excl} and p3.id <> {excl} "
         "  and (select count(*) from product_kit_parts k3 where k3.product_id = p2.id) = 1 "
         "  and (select count(*) from product_kit_parts k4 where k4.product_id = p3.id) = 1 "
+        # not allowed (so never counted): a kit piece or a single-part product with a quantity above 1, or a pair that is not 1-for-1
+        "  and greatest(coalesce(k.quantity, 1), 1) = 1 "
+        "  and greatest(coalesce(k2.quantity, 1), 1) = 1 "
+        "  and pa.qty_ratio = 1 "
+        "  and (select count(*) from product_kit_parts k5 where k5.product_id = p3.id and greatest(coalesce(k5.quantity, 1), 1) = 1) = 1 "
         "group by p3.id) x"
     )
 

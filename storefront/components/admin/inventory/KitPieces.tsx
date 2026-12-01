@@ -7,8 +7,8 @@ import { api } from "../../../lib/adminApi";
 import { Badge, btn2Cls } from "../ui";
 
 export type Alt = { id: number; product_id: number; sku: string; title: string; qty_ratio: number; quantity_on_hand: number };
-export type Stock = { id: number; sku: string; title: string; quantity_on_hand: number; alternatives: Alt[] };
-export type Part = { kit_part_id: number; part_number: string; quantity: number; stock: Stock[] };
+export type Stock = { id: number; sku: string; title: string; quantity_on_hand: number; alternatives: Alt[]; qty_blocked?: boolean };
+export type Part = { kit_part_id: number; part_number: string; quantity: number; alternatives_allowed?: boolean; stock: Stock[] };
 /** progress of one kit piece: got = pieces of the ORIGINAL part scanned or entered so far; manual = some were entered by hand (found by EI SKU / label, never a blind tick);
  *  alt = the approved alternative being used, altGot = how many pieces of this kit piece came from it. A piece can be split: some pieces original, the rest alternative. */
 export type PieceState = { got: number; manual: boolean; alt: { product_id: number; sku: string; title: string } | null; altGot: number };

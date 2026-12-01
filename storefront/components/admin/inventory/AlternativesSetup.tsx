@@ -7,8 +7,8 @@ import { inputCls } from "../ui";
 import ProductPicker, { PickRow } from "./ProductPicker";
 
 type Alt = { id: number; product_id: number; sku: string; title: string; quantity_on_hand: number; qty_ratio: number };
-type Stock = { id: number; sku: string; title: string; quantity_on_hand: number; alternatives: Alt[] };
-type Part = { kit_part_id: number; part_number: string; quantity: number; stock: Stock[] };
+type Stock = { id: number; sku: string; title: string; quantity_on_hand: number; alternatives: Alt[]; qty_blocked?: boolean };
+type Part = { kit_part_id: number; part_number: string; quantity: number; alternatives_allowed?: boolean; stock: Stock[] };
 type KitRow = { id: number; sku: string; title: string; label: string | null; pieces_saved: number };
 type KitInfo = { is_kit: boolean; parts: Part[]; label?: string | null; label_parts?: string[]; pieces_saved?: number };
 
@@ -129,10 +129,16 @@ export default function AlternativesSetup() {
                       <button className="text-red-600" onClick={() => remove(a.id)}>Remove</button>
                     </div>
                   ))}
-                  <button className="rounded border px-2 py-1 text-sm" onClick={() => setAdding(adding === s.id ? null : s.id)}>
-                    Add alternative for {p.part_number}
-                  </button>
-                  {adding === s.id && (
+                  {s.qty_blocked ? (
+                    <div className="pl-4 text-sm text-amber-700">This product has a quantity above 1. It can't be used as an alternative or have one assigned.</div>
+                  ) : p.alternatives_allowed === false ? (
+                    <div className="pl-4 text-sm text-amber-700">This piece has a quantity of {p.quantity}. Alternatives are only allowed on pieces with a quantity of 1.</div>
+                  ) : (
+                    <button className="rounded border px-2 py-1 text-sm" onClick={() => setAdding(adding === s.id ? null : s.id)}>
+                      Add alternative for {p.part_number}
+                    </button>
+                  )}
+                  {adding === s.id && p.alternatives_allowed !== false && !s.qty_blocked && (
                     <div className="rounded border border-gray-200 p-2">
                       <p className="mb-1 text-xs text-gray-600">Pick the single-part product that can stand in for {p.part_number}. It will apply to every kit that uses this part.</p>
                       <ProductPicker onPick={(alt: PickRow) => add(s, alt)} />
