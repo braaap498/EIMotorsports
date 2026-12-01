@@ -248,23 +248,38 @@ def search_products(
     q: str = Query("", max_length=100),
     limit: int = Query(25, le=50),
     offset: int = Query(0, ge=0),
+    exact: bool = Query(False, description="the whole text must equal a title, SKU, part number, distributor SKU, bin or barcode"),
     db: Session = Depends(get_db),
 ):
     # An empty q lists every product A to Z (the Barcodes & labels picker shows that before anything is typed).
     if len(q.strip()) == 1:
         raise HTTPException(400, "Type at least 2 characters to search")
-    words = [w for w in re.split(r"\s+", q.strip()) if w][:6]
     params: dict = {"limit": limit, "offset": offset}
     conds = []
-    for i, w in enumerate(words):
-        params[f"w{i}"] = f"%{w}%"
-        conds.append(
-            f"(p.title ilike cast(:w{i} as text) or p.sku ilike cast(:w{i} as text) or p.ebay_item_id ilike cast(:w{i} as text) "
-            f"or p.manufacturer_part_number ilike cast(:w{i} as text) "
-            f"or p.bin_location ilike cast(:w{i} as text) "
-            f"or exists (select 1 from product_barcodes b where b.product_id = p.id "
-            f"           and b.code ilike cast(:w{i} as text)))"
+    # Every place a part can be found by: our own fields, the part numbers on the product's distributor parts (the distributor's
+    # SKU / part # and the manufacturer number), the distributor catalog item they point at, saved parts, and linked barcodes.
+    def match(op: str, x: str) -> str:
+        c = lambda col: f"lower({col}) = lower(cast({x} as text))" if exact else f"{col} ilike cast({x} as text)"
+        return (
+            f"({c('p.title')} or {c('p.sku')} or {c('p.ebay_item_id')} or {c('p.manufacturer_part_number')} or {c('p.bin_location')} "
+            f"or exists (select 1 from product_barcodes b where b.product_id = p.id and {c('b.code')}) "
+            f"or exists (select 1 from product_kit_parts k where k.product_id = p.id and ({c('k.part_number')} or {c('k.mfr_number')})) "
+            f"or exists (select 1 from product_kit_parts k join supplier_items si on si.id = k.supplier_item_id "
+            f"           where k.product_id = p.id and {c('si.sku')}) "
+            f"or exists (select 1 from product_kit_parts k join manual_catalog_items mi on mi.id = k.manual_item_id "
+            f"           where k.product_id = p.id and ({c('mi.part_number')} or {c('mi.mfr_number')})) "
+            f"or exists (select 1 from supplier_product_links l where l.product_id = p.id and {c('l.supplier_sku')}))"
         )
+
+    if exact:
+        if q.strip():
+            params["w0"] = q.strip()
+            conds.append(match("exact", ":w0"))
+    else:
+        words = [w for w in re.split(r"\s+", q.strip()) if w][:6]
+        for i, w in enumerate(words):
+            params[f"w{i}"] = f"%{w}%"
+            conds.append(match("contains", f":w{i}"))
     where = " and ".join(conds) or "true"
     # how many match in all, so the picker can offer pages
     total = db.execute(

@@ -16,7 +16,7 @@ export type PickRow = {
 };
 
 /**
- * Search by title, SKU, part number, bin or any linked barcode, then click the product.
+ * Search by title, SKU, part number, distributor SKU, bin or any linked barcode, then click the product.
  * With `browse`, the parts are listed (A to Z) before anything is typed, and typing narrows the list.
  * With `paged` as well, the list is split into pages with a pager above and below, instead of a "Show more" button.
  */
@@ -40,6 +40,7 @@ export default function ProductPicker({
   const seq = useRef(0); // so a slow, older answer can't replace a newer one
   const [offset, setOffset] = useState(0); // paged mode: where the current page starts
   const [total, setTotal] = useState(0);
+  const [exact, setExact] = useState(false); // only parts where the whole text equals a SKU, part number, distributor SKU, bin or barcode
   const topRef = useRef<HTMLDivElement>(null);
   const firstOffset = useRef(true);
 
@@ -49,7 +50,7 @@ export default function ProductPicker({
     setError("");
     try {
       const r = await api<{ items: PickRow[]; total?: number }>(
-        `/inventory/products/search?q=${encodeURIComponent(term)}&limit=${MAX_RESULTS}&offset=${offset}`,
+        `/inventory/products/search?q=${encodeURIComponent(term)}&limit=${MAX_RESULTS}&offset=${offset}${exact ? "&exact=true" : ""}`,
       );
       if (id !== seq.current) return;
       setTotal(r.total ?? r.items.length);
@@ -71,7 +72,7 @@ export default function ProductPicker({
     const h = setTimeout(() => fetchRows(t, start), t && start === 0 ? 300 : 0); // wait while typing, but not when turning a page
     return () => clearTimeout(h);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, browse, paged, offset]);
+  }, [q, browse, paged, offset, exact]);
 
   // after turning a page, bring the top of the list back into view
   useEffect(() => {
@@ -102,11 +103,22 @@ export default function ProductPicker({
             setQ(e.target.value);
             setOffset(0);
           }}
-          placeholder="Search by title, SKU, part number, bin or barcode (e.g. Tusk 1.8 bar)"
+          placeholder="Search by title, SKU, part number, distributor SKU, bin or barcode (e.g. Tusk 1.8 bar)"
         />
         <button className={btn2Cls} disabled={busy}>
           {busy ? "…" : "Search"}
         </button>
+        <label className="flex shrink-0 items-center gap-1 whitespace-nowrap text-xs text-gray-600">
+          <input
+            type="checkbox"
+            checked={exact}
+            onChange={(e) => {
+              setExact(e.target.checked);
+              setOffset(0);
+            }}
+          />
+          Exact match
+        </label>
       </form>
       {error && <Notice kind="error">{error}</Notice>}
       {browse && rows && rows.length > 0 && (

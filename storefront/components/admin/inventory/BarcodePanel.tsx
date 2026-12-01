@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { api, errMsg } from "../../../lib/adminApi";
 import { Badge, Field, Notice, btnCls, btn2Cls, inputCls } from "../ui";
@@ -279,16 +280,21 @@ export default function BarcodePanel({ canEdit, active }: { canEdit: boolean; ac
                 </div>
               </div>
             </div>
-            <button
-              className={btn2Cls}
-              onClick={() => {
-                setData(null);
-                setFlash(null);
-                setPendingCode(null);
-              }}
-            >
-              Pick a different part
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <Link href={`/admin/products/${data.product.id}`} className={btn2Cls}>
+                Go to product
+              </Link>
+              <button
+                className={btn2Cls}
+                onClick={() => {
+                  setData(null);
+                  setFlash(null);
+                  setPendingCode(null);
+                }}
+              >
+                Pick a different part
+              </button>
+            </div>
           </div>
 
           {flash && <Notice kind={flash.kind}>{flash.text}</Notice>}
