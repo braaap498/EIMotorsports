@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errMsg } from "../../../lib/adminApi";
 import { Badge, Notice, Pager, btn2Cls, inputCls } from "../ui";
-import { ItemSoldCell, LineStockButtons, OrderShipControls, ShipToCell, shipOfLine, type OrderLike, type Patch } from "../EbayOrderActions";
+import { ItemSoldCell, LineStockButtons, OrderNumberCell, OrderShipControls, ShipToCell, shipOfLine, type OrderLike, type Patch } from "../EbayOrderActions";
 
 /* Inventory > Pick & ship > eBay orders: every eBay order whose parts are still set aside, oldest first.
    Per order: Open eBay label, tracking, Mark shipped (turns green). Per line: Mark picked / Release.
@@ -158,7 +158,7 @@ export default function EbayOrdersToShip({
             {lines.map((l) => (
               <tr key={l.id} className={l.shipped_at_ebay ? "bg-green-50" : ""}>
                 <td className="whitespace-nowrap px-3 py-2 text-gray-600">{l.sale_date ? new Date(l.sale_date).toLocaleString() : "—"}</td>
-                <td className="whitespace-nowrap px-3 py-2">{l.ebay_order_id}</td>
+                <td className="px-3 py-2"><OrderNumberCell eio={l.eio} orderRef={l.ebay_order_id} /></td>
                 <td className="px-3 py-2">
                   <ItemSoldCell title={l.title ?? "(no title)"} titleText={`${l.title ?? ""}${l.ebay_item_id ? ` (eBay item ${l.ebay_item_id})` : ""}`} sku={l.sku} label={l.custom_label} store={l.store} />
                 </td>

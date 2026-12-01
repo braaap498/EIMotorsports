@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, errMsg } from "../../lib/adminApi";
 import { Badge, Notice, Pager, btn2Cls, inputCls } from "./ui";
 import { SortBar, SortTh, useSort } from "./SortHeader";
-import { ItemSoldCell, ShipToCell, shipOfLine, trackingUrl } from "./EbayOrderActions";
+import { ItemSoldCell, OrderNumberCell, ShipToCell, shipOfLine, trackingUrl } from "./EbayOrderActions";
 
 /* The list of eBay orders (Sales channels > eBay > Orders): a read-only, searchable record of every order. Shipped
    orders show in green with their tracking number as a link to follow the package. Printing labels, entering
@@ -19,6 +19,7 @@ type Line = {
   order_pk: number;
   store: string;
   ebay_order_id: string;
+  eio: string | null;
   ebay_item_id: string;
   custom_label: string | null;
   title: string | null;
@@ -277,7 +278,7 @@ export default function EbaySalesPanel() {
                         "—"
                       )}
                     </td>
-                    <td className="whitespace-nowrap px-2 py-2">{l.ebay_order_id}</td>
+                    <td className="px-2 py-2"><OrderNumberCell eio={l.eio} orderRef={l.ebay_order_id} /></td>
                     <td className="px-2 py-2">
                       <ItemSoldCell
                         title={

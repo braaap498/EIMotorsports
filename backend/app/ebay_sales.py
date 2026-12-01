@@ -1494,7 +1494,13 @@ def _query_lines(
         ),
         params,
     ).all()
-    return {"total": total, "items": [dict(r._mapping) for r in rows]}
+    items = [dict(r._mapping) for r in rows]
+    # EIO number of each order (made now if it has none), numbered oldest sale first
+    oldest_first = sorted(items, key=lambda d: (d["sale_date"] is None, d["sale_date"]))
+    eios = order_activity.eio_numbers(db, [("eBay", d["ebay_order_id"]) for d in oldest_first])
+    for d in items:
+        d["eio"] = eios.get(("eBay", str(d["ebay_order_id"]).strip()))
+    return {"total": total, "items": items}
 
 
 # --------------------------------------------------------------------------

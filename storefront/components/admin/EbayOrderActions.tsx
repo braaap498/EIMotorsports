@@ -25,6 +25,7 @@ export type OrderLike = {
   tracking_number: string | null;
   tracking_carrier: string | null;
   shipping_service: string | null;
+  eio?: string | null; // our EIO number for the order
 };
 
 export type Patch = Partial<Pick<OrderLike, "shipped_at_ebay" | "tracking_number" | "tracking_carrier">>;
@@ -85,6 +86,16 @@ export function addressLines(s: ShipTo): string[] {
   if (cityLine) out.push(cityLine);
   if (s.country && s.country.toUpperCase() !== "US") out.push(s.country);
   return out;
+}
+
+/** The inside of an "Order #" cell: our EIO number above the sales channel's own order number. */
+export function OrderNumberCell({ eio, orderRef }: { eio?: string | null; orderRef: string }) {
+  return (
+    <>
+      {eio && <div className="truncate font-mono text-xs font-normal text-gray-500" title={eio}>{eio}</div>}
+      <div className="truncate" title={orderRef}>{orderRef}</div>
+    </>
+  );
 }
 
 /** The inside of a "Ship via / Ship to" cell. */

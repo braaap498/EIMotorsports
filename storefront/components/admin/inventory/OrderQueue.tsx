@@ -11,7 +11,7 @@ import WebOrderShip from "./WebOrderShip";
 import EbayOrdersToShip from "./EbayOrdersToShip";
 import AmazonOrdersToShip from "./AmazonOrdersToShip";
 import AmazonAddressForm, { needsAddress } from "../AmazonAddressForm";
-import { ItemSoldCell, ShipToCell, type ShipTo } from "../EbayOrderActions";
+import { ItemSoldCell, OrderNumberCell, ShipToCell, type ShipTo } from "../EbayOrderActions";
 import { beep } from "./shared";
 
 /* Inventory > Pick & ship: ONE list of every order waiting to be picked or shipped, from every sales channel,
@@ -28,6 +28,7 @@ import { beep } from "./shared";
 type Row = {
   channel: string;
   order_ref: string;
+  eio: string | null; // our EIO number for the order
   placed_at: string | null;
   units: number;
   summary: string | null;
@@ -489,8 +490,8 @@ export default function OrderQueue({ active }: { active: boolean }) {
                   <td className="px-3 py-2">
                     <Badge tone={r.channel === "Website" ? "blue" : r.channel === "Amazon" ? "green" : "amber"}>{r.channel}</Badge>
                   </td>
-                  <td className="truncate px-3 py-2 font-medium" title={r.order_ref}>
-                    {r.order_ref}
+                  <td className="px-3 py-2 font-medium">
+                    <OrderNumberCell eio={r.eio} orderRef={r.order_ref} />
                   </td>
                   <td className="px-3 py-2">
                     <ItemSoldCell title={r.summary ?? "(no title)"} titleText={r.summary} sku={r.ei_sku} label={r.custom_label} store={r.sub} />

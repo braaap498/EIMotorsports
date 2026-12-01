@@ -1550,6 +1550,7 @@ def order_queue(
     ds_pos = _drop_ship_pos(db, [*pinned, *rows])
     ds_stage = _drop_ship_stages(db, [*pinned, *rows])
     wh_name = _default_warehouse_name(db)
+    eios = order_activity.eio_numbers(db, [(r.channel, r.order_ref) for r in [*pinned, *rows]])
     items = []
     for r in [*pinned, *rows]:
         title = (r.first_title or "").strip()
@@ -1568,6 +1569,7 @@ def order_queue(
             {
                 "channel": r.channel,
                 "order_ref": r.order_ref,
+                "eio": eios.get((r.channel, r.order_ref)),
                 "placed_at": r.placed_at,
                 "units": int(r.units or 0),
                 "summary": (title + (f" + {more} more" if more > 0 else "")) if title else None,

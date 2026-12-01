@@ -137,6 +137,42 @@ def eio_for(db: Session, channel: str, order_ref: str) -> str:
     return f"EIO-{int(seq):0{EIO_DIGITS}d}"
 
 
+def _fmt_eio(seq) -> str:
+    return f"EIO-{int(seq):0{EIO_DIGITS}d}"
+
+
+def eio_numbers(db: Session, pairs) -> dict:
+    """{(channel, order_ref): 'EIO-000001'} for the orders on a list, making a number for any that has none yet (in the order
+    given, so pass them oldest first). The same order always gets the same number, whether it is made here or when the order is
+    first logged. Never raises: a list must work without it, so a problem returns what it has (or {})."""
+    refs = list(dict.fromkeys((c, str(r).strip()) for c, r in pairs if c and r and str(r).strip()))
+    if not refs or not _ready:
+        return {}
+    params = {"c": [c for c, _ in refs], "r": [r for _, r in refs]}
+    try:
+        db.execute(
+            text(
+                "insert into order_eio (channel, order_ref) select t.c, t.r from "
+                "unnest(cast(:c as text[]), cast(:r as text[])) with ordinality as t(c, r, n) order by t.n "
+                "on conflict (channel, order_ref) do nothing"
+            ),
+            params,
+        )
+        found = db.execute(
+            text(
+                "select e.channel, e.order_ref, e.seq from order_eio e "
+                "join unnest(cast(:c as text[]), cast(:r as text[])) as t(c, r) on e.channel = t.c and e.order_ref = t.r"
+            ),
+            params,
+        ).all()
+        db.commit()
+        return {(f.channel, f.order_ref): _fmt_eio(f.seq) for f in found}
+    except Exception:
+        db.rollback()
+        log.exception("Could not look up EIO numbers for a list")
+        return {}
+
+
 def log_action(
     db: Session,
     user: Optional[AuthUser],
