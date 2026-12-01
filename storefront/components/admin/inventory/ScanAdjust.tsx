@@ -132,6 +132,7 @@ export default function ScanAdjust({ warehouseId, name, onChanged, active = true
         <div className="space-y-3 rounded border border-gray-300 p-3">
           <div className="text-sm">
             <div className="font-medium">{cur.product.sku}</div>
+            {cur.product.custom_label && <div className="break-all text-gray-600">{cur.product.custom_label}</div>}
             <div className="text-gray-600">{cur.product.title}</div>
             {cur.product.bin_location && <div className="text-gray-500">Bin/Shelf: {cur.product.bin_location}</div>}
             <div className="mt-1">

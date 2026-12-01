@@ -11,6 +11,7 @@ export type PickRow = {
   title: string;
   quantity_on_hand: number;
   bin_location: string | null;
+  custom_label?: string | null;
   barcode_count: number;
   thumb?: string | null;
 };

@@ -309,7 +309,7 @@ def search_products(
     order_dir = "desc" if dir == "desc" else "asc"
     rows = db.execute(
         text(
-            "select p.id, p.sku_display as sku, p.title, p.quantity_on_hand, p.bin_location, "
+            "select p.id, p.sku_display as sku, p.title, p.quantity_on_hand, p.bin_location, p.custom_label_sku as custom_label, "
             "       (select count(*) from product_barcodes b where b.product_id = p.id) as barcode_count "
             f"from products p where {where} order by {order_col} {order_dir}, p.title, p.id limit :limit offset :offset"
         ),
