@@ -1386,6 +1386,7 @@ _LINE_SORTS = {
     "order": "l.ebay_order_id",
     "item": "coalesce(nullif(l.custom_label, ''), l.ebay_item_id)",
     "title": "coalesce(l.title, p.title)",
+    "sku": "p.sku_display",
     "qty": "l.quantity",
     "price": "l.unit_price",
     "state": "l.state",
@@ -1460,7 +1461,7 @@ def _query_lines(
     if q.strip():
         where.append(
             "(l.ebay_order_id ilike :q or l.ebay_item_id ilike :q or l.custom_label ilike :q or l.title ilike :q "
-            "or p.title ilike :q or o.tracking_number ilike :q)"
+            "or p.title ilike :q or p.sku_display ilike :q or o.tracking_number ilike :q)"
         )
         params["q"] = f"%{q.strip()}%"
     col = _LINE_SORTS.get(sort, _LINE_SORTS["date"])

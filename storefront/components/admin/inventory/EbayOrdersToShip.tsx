@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errMsg } from "../../../lib/adminApi";
 import { Badge, Notice, Pager, btn2Cls, inputCls } from "../ui";
-import { LineStockButtons, OrderShipControls, type OrderLike, type Patch } from "../EbayOrderActions";
+import { ItemSoldCell, LineStockButtons, OrderShipControls, ShipToCell, shipOfLine, type OrderLike, type Patch } from "../EbayOrderActions";
 
 /* Inventory > Pick & ship > eBay orders: every eBay order whose parts are still set aside, oldest first.
    Per order: Open eBay label, tracking, Mark shipped (turns green). Per line: Mark picked / Release.
@@ -30,24 +30,6 @@ type Line = OrderLike & {
   ship_country: string | null;
   ship_via_hub: boolean | null;
 };
-
-/** eBay's service code ("USPSPriority", "UPSGround") as words ("USPS Priority", "UPS Ground"). */
-function serviceName(code: string | null): string {
-  if (!code) return "";
-  return code.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").replace(/_/g, " ");
-}
-
-/** Ship-to address as printable lines: name, street(s), "City, ST 12345", country when not the US. */
-function addressLines(l: Line): string[] {
-  const out: string[] = [];
-  if (l.ship_name) out.push(l.ship_name);
-  if (l.ship_street1) out.push(l.ship_street1);
-  if (l.ship_street2) out.push(l.ship_street2);
-  const cityLine = [l.ship_city, [l.ship_state, l.ship_zip].filter(Boolean).join(" ")].filter(Boolean).join(", ");
-  if (cityLine) out.push(cityLine);
-  if (l.ship_country && l.ship_country.toUpperCase() !== "US") out.push(l.ship_country);
-  return out;
-}
 
 const LIMIT = 50;
 
@@ -153,13 +135,11 @@ export default function EbayOrdersToShip({
 
       <div className="overflow-x-auto rounded border border-gray-200 bg-white">
         {/* fixed column widths, sized for the longest content, so nothing shifts from page to page */}
-        <table className="w-full min-w-[105rem] table-fixed text-left text-sm">
+        <table className="w-full min-w-[80rem] table-fixed text-left text-sm">
           <colgroup>
             <col className="w-[11.5rem]" />
             <col className="w-[10rem]" />
-            <col className="w-[10rem]" />
-            <col className="w-[19rem]" /> {/* Custom label: room for a 3-part kit label; a longer one wraps instead of being cut off */}
-            <col />
+            <col /> {/* Item sold: item, EI SKU, custom label, store */}
             <col className="w-[4rem]" />
             <col className="w-[15rem]" /> {/* Ship via / Ship to */}
             <col className="w-[17rem]" />
@@ -167,10 +147,8 @@ export default function EbayOrdersToShip({
           <thead className="bg-gray-50 text-xs uppercase text-gray-500">
             <tr>
               <th className="whitespace-nowrap px-3 py-2">Date</th>
-              <th className="whitespace-nowrap px-3 py-2">Store</th>
               <th className="whitespace-nowrap px-3 py-2">Order #</th>
-              <th className="whitespace-nowrap px-3 py-2">Custom label</th>
-              <th className="whitespace-nowrap px-3 py-2">Title</th>
+              <th className="whitespace-nowrap px-3 py-2">Item sold</th>
               <th className="whitespace-nowrap px-3 py-2">Qty</th>
               <th className="whitespace-nowrap px-3 py-2">Ship via / Ship to</th>
               <th className="whitespace-nowrap px-3 py-2">Fulfillment</th>
@@ -180,17 +158,9 @@ export default function EbayOrdersToShip({
             {lines.map((l) => (
               <tr key={l.id} className={l.shipped_at_ebay ? "bg-green-50" : ""}>
                 <td className="whitespace-nowrap px-3 py-2 text-gray-600">{l.sale_date ? new Date(l.sale_date).toLocaleString() : "—"}</td>
-                <td className="truncate px-3 py-2 text-gray-600" title={l.store}>{l.store}</td>
                 <td className="whitespace-nowrap px-3 py-2">{l.ebay_order_id}</td>
-                <td className="break-all px-3 py-2">{l.custom_label || "—"}</td>
                 <td className="px-3 py-2">
-                  <div className="truncate" title={l.title ?? ""}>
-                    {l.title ?? "(no title)"}
-                  </div>
-                  <div className="text-xs text-blue-600">
-                    {l.ebay_item_id}
-                    {l.sku ? ` · ${l.sku}` : ""}
-                  </div>
+                  <ItemSoldCell title={l.title ?? "(no title)"} titleText={`${l.title ?? ""}${l.ebay_item_id ? ` (eBay item ${l.ebay_item_id})` : ""}`} sku={l.sku} label={l.custom_label} store={l.store} />
                 </td>
                 <td className="px-3 py-2">
                   {l.quantity}
@@ -201,17 +171,7 @@ export default function EbayOrdersToShip({
                   )}
                 </td>
                 <td className="px-3 py-2 align-top text-xs">
-                  <div className="text-sm font-semibold text-gray-900">{serviceName(l.shipping_service) || "Shipping method not available"}</div>
-                  {l.ship_via_hub && <div className="font-medium text-amber-700">Via eBay shipping center</div>}
-                  {addressLines(l).length > 0 ? (
-                    <address className="mt-1 not-italic leading-snug text-gray-700">
-                      {addressLines(l).map((t, i) => (
-                        <div key={i} className="break-words">{t}</div>
-                      ))}
-                    </address>
-                  ) : (
-                    <div className="mt-1 text-gray-400">Address not loaded yet</div>
-                  )}
+                  <ShipToCell ship={shipOfLine(l)} />
                 </td>
                 <td className="px-3 py-2">
                   <div className="space-y-1.5">
@@ -224,7 +184,7 @@ export default function EbayOrdersToShip({
             ))}
             {lines.length === 0 && (
               <tr>
-                <td colSpan={8} className="px-3 py-6 text-center text-gray-500">
+                <td colSpan={6} className="px-3 py-6 text-center text-gray-500">
                   {loading ? "Loading…" : "No eBay orders waiting. Everything set aside has been picked or released."}
                 </td>
               </tr>

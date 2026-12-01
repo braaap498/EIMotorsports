@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, errMsg } from "../../lib/adminApi";
 import { Field, Modal, btnCls, btn2Cls, inputCls } from "./ui";
 
@@ -28,6 +28,108 @@ export type OrderLike = {
 };
 
 export type Patch = Partial<Pick<OrderLike, "shipped_at_ebay" | "tracking_number" | "tracking_carrier">>;
+
+/* ---- Shared by Pick & ship (the list and an open order) and Sales channels > Orders, so the two columns below read the
+   same on every page: "Item sold" (item, EI SKU, custom label, store) and "Ship via / Ship to". ---- */
+
+export type ShipTo = {
+  service: string | null; // eBay's code, e.g. "USPSPriority"
+  name: string | null;
+  street1: string | null;
+  street2: string | null;
+  city: string | null;
+  state: string | null;
+  zip: string | null;
+  country: string | null;
+  via_hub: boolean; // Global Shipping Program: the address is eBay's shipping center, not the buyer's
+};
+
+/** The ship-to fields of an order line as returned by /ebay-sales/lines and /inventory/ebay-orders/lines. */
+export function shipOfLine(l: {
+  shipping_service: string | null;
+  ship_name: string | null;
+  ship_street1: string | null;
+  ship_street2: string | null;
+  ship_city: string | null;
+  ship_state: string | null;
+  ship_zip: string | null;
+  ship_country: string | null;
+  ship_via_hub: boolean | null;
+}): ShipTo {
+  return {
+    service: l.shipping_service,
+    name: l.ship_name,
+    street1: l.ship_street1,
+    street2: l.ship_street2,
+    city: l.ship_city,
+    state: l.ship_state,
+    zip: l.ship_zip,
+    country: l.ship_country,
+    via_hub: !!l.ship_via_hub,
+  };
+}
+
+/** eBay's service code ("USPSPriority") as words ("USPS Priority"). */
+export function serviceName(code: string | null): string {
+  if (!code) return "";
+  return code.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").replace(/_/g, " ");
+}
+
+/** Ship-to address as printable lines: name, street(s), "City, ST 12345", country when not the US. */
+export function addressLines(s: ShipTo): string[] {
+  const out: string[] = [];
+  if (s.name) out.push(s.name);
+  if (s.street1) out.push(s.street1);
+  if (s.street2) out.push(s.street2);
+  const cityLine = [s.city, [s.state, s.zip].filter(Boolean).join(" ")].filter(Boolean).join(", ");
+  if (cityLine) out.push(cityLine);
+  if (s.country && s.country.toUpperCase() !== "US") out.push(s.country);
+  return out;
+}
+
+/** The inside of a "Ship via / Ship to" cell. */
+export function ShipToCell({ ship }: { ship: ShipTo }) {
+  const lines = addressLines(ship);
+  return (
+    <>
+      <div className="text-sm font-semibold text-gray-900">{serviceName(ship.service) || "Shipping method not available"}</div>
+      {ship.via_hub && <div className="font-medium text-amber-700">Via eBay shipping center</div>}
+      {lines.length > 0 ? (
+        <address className="mt-1 not-italic leading-snug text-gray-700">
+          {lines.map((t, i) => (
+            <div key={i} className="break-words">{t}</div>
+          ))}
+        </address>
+      ) : (
+        <div className="mt-1 text-gray-400">Address not loaded yet</div>
+      )}
+    </>
+  );
+}
+
+/** The inside of an "Item sold" cell: the item, then our EI SKU, then the custom label, then the store. */
+export function ItemSoldCell({
+  title,
+  titleText,
+  sku,
+  label,
+  store,
+}: {
+  title: ReactNode; // the item (may be a link)
+  titleText?: string | null; // plain text for the hover tooltip
+  sku?: string | null;
+  label?: string | null;
+  store?: string | null;
+}) {
+  return (
+    <>
+      <div className="truncate" title={titleText ?? undefined}>{title}</div>
+      {sku && <div className="truncate text-xs text-gray-600" title={sku}>{sku}</div>}
+      {label && <div className="break-all text-xs font-medium text-blue-700">{label}</div>}
+      {store && <div className="truncate text-xs text-gray-500" title={store}>{store}</div>}
+    </>
+  );
+}
 
 /** The staff-accessible routes (inventory.ship), not the admin-only /ebay-sales ones. */
 const BASE = "/inventory/ebay-orders";

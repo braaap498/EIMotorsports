@@ -4,8 +4,8 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { api, errMsg } from "../../lib/adminApi";
 import { Badge, Notice, Pager, btn2Cls, inputCls } from "./ui";
-import { SortTh, useSort } from "./SortHeader";
-import { trackingUrl } from "./EbayOrderActions";
+import { SortBar, SortTh, useSort } from "./SortHeader";
+import { ItemSoldCell, ShipToCell, shipOfLine, trackingUrl } from "./EbayOrderActions";
 
 /* The list of eBay orders (Sales channels > eBay > Orders): a read-only, searchable record of every order. Shipped
    orders show in green with their tracking number as a link to follow the package. Printing labels, entering
@@ -36,9 +36,17 @@ type Line = {
   tracking_number: string | null;
   tracking_carrier: string | null;
   shipping_service: string | null;
+  ship_name: string | null;
+  ship_street1: string | null;
+  ship_street2: string | null;
+  ship_city: string | null;
+  ship_state: string | null;
+  ship_zip: string | null;
+  ship_country: string | null;
+  ship_via_hub: boolean | null;
 };
 
-type SortKey = "date" | "store" | "order" | "item" | "title" | "qty" | "price" | "state";
+type SortKey = "date" | "store" | "order" | "item" | "title" | "sku" | "qty" | "price" | "state";
 
 const LIMIT = 50;
 const STATE_LABEL: Record<string, string> = {
@@ -179,7 +187,7 @@ export default function EbaySalesPanel() {
             </select>
             <input
               className={`${inputCls} !w-[28rem] max-w-full`}
-              placeholder="Order #, item #, tracking #, label or title"
+              placeholder="Order #, item #, tracking #, EI SKU, label or title"
               value={qInput}
               onChange={(e) => setQInput(e.target.value)}
               onKeyDown={(e) => {
@@ -220,30 +228,40 @@ export default function EbaySalesPanel() {
 
           <div>
             {/* Fits the screen with no sideways scroll. Every column has a fixed width sized for its longest content (same on every page, nothing wraps),
-                and only the Title column (the flexible one) cuts off long text. To widen or narrow a column, change its width in this list. */}
+                and only the Item sold column (the flexible one) cuts off long text. To widen or narrow a column, change its width in this list. */}
             <table className="w-full table-fixed text-left text-sm">
               <colgroup>
                 <col className="w-[6.5rem]" /> {/* Date (date on one line, time under it) */}
-                <col className="w-[9.5rem]" /> {/* Store */}
                 <col className="w-[8rem]" /> {/* Order # */}
-                <col className="w-[19rem]" /> {/* Custom label (room for a 3-part kit label) */}
-                <col /> {/* Title: takes the rest */}
+                <col /> {/* Item sold: item, EI SKU, custom label, store. Takes the rest */}
                 <col className="w-[3.5rem]" /> {/* Qty */}
                 <col className="w-[5.5rem]" /> {/* Price */}
                 <col className="w-[12.5rem]" /> {/* State */}
                 <col className="w-[14.5rem]" /> {/* Shipping (room for a 22-digit USPS number plus a gap before the edge) */}
+                <col className="w-[15rem]" /> {/* Ship via / Ship to */}
               </colgroup>
               <thead className="bg-gray-50 text-xs text-gray-500">
                 <tr>
                   <SortTh label="Date" k="date" sort={sort} onSort={onSort} className="px-2 py-2" />
-                  <SortTh label="Store" k="store" sort={sort} onSort={onSort} className="px-2 py-2" />
                   <SortTh label="Order #" k="order" sort={sort} onSort={onSort} className="px-2 py-2" />
-                  <SortTh label="Custom label" k="item" sort={sort} onSort={onSort} className="px-2 py-2" />
-                  <SortTh label="Title" k="title" sort={sort} onSort={onSort} className="px-2 py-2" />
+                  <th className="px-2 py-2">
+                    <div className="uppercase">Item sold</div>
+                    <SortBar
+                      options={[
+                        { k: "title" as SortKey, label: "Item" },
+                        { k: "sku" as SortKey, label: "EI SKU" },
+                        { k: "item" as SortKey, label: "Label" },
+                        { k: "store" as SortKey, label: "Store" },
+                      ]}
+                      sort={sort}
+                      onSort={onSort}
+                    />
+                  </th>
                   <SortTh label="Qty" k="qty" sort={sort} onSort={onSort} className="px-2 py-2" />
                   <SortTh label="Price" k="price" sort={sort} onSort={onSort} className="px-2 py-2" />
                   <SortTh label="State" k="state" sort={sort} onSort={onSort} className="px-2 py-2" />
                   <th className="whitespace-nowrap px-2 py-2">Shipping</th>
+                  <th className="whitespace-nowrap px-2 py-2">Ship via / Ship to</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
@@ -259,23 +277,23 @@ export default function EbaySalesPanel() {
                         "—"
                       )}
                     </td>
-                    <td className="whitespace-nowrap px-2 py-2 text-gray-600">{l.store}</td>
                     <td className="whitespace-nowrap px-2 py-2">{l.ebay_order_id}</td>
-                    <td className="whitespace-nowrap px-2 py-2">{l.custom_label || "—"}</td>
                     <td className="px-2 py-2">
-                      <div className="truncate" title={l.title ?? ""}>
-                        {l.product_id ? (
-                          <a className="hover:underline" href={`/admin/products/${l.product_id}`} target="_blank" rel="noopener noreferrer">
-                            {l.title ?? "(no title)"}
-                          </a>
-                        ) : (
-                          l.title ?? "(no title)"
-                        )}
-                      </div>
-                      <div className="truncate text-xs text-blue-600">
-                        {l.ebay_item_id}
-                        {l.sku ? ` · ${l.sku}` : ""}
-                      </div>
+                      <ItemSoldCell
+                        title={
+                          l.product_id ? (
+                            <a className="hover:underline" href={`/admin/products/${l.product_id}`} target="_blank" rel="noopener noreferrer">
+                              {l.title ?? "(no title)"}
+                            </a>
+                          ) : (
+                            l.title ?? "(no title)"
+                          )
+                        }
+                        titleText={`${l.title ?? ""}${l.ebay_item_id ? ` (eBay item ${l.ebay_item_id})` : ""}`}
+                        sku={l.sku}
+                        label={l.custom_label}
+                        store={l.store}
+                      />
                     </td>
                     <td className="whitespace-nowrap px-2 py-2">
                       {l.quantity}
@@ -328,11 +346,14 @@ export default function EbaySalesPanel() {
                         </div>
                       )}
                     </td>
+                    <td className="px-2 py-2 align-top text-xs">
+                      {l.cancelled || l.state === "cancelled" ? <span className="text-gray-400">—</span> : <ShipToCell ship={shipOfLine(l)} />}
+                    </td>
                   </tr>
                 ))}
                 {lines.length === 0 && (
                   <tr>
-                    <td colSpan={9} className="px-3 py-6 text-center text-gray-500">
+                    <td colSpan={8} className="px-3 py-6 text-center text-gray-500">
                       No eBay orders recorded yet. Turn on order checking for a store under Store API › Stores, or press Check now there.
                     </td>
                   </tr>

@@ -11,6 +11,7 @@ import WebOrderShip from "./WebOrderShip";
 import EbayOrdersToShip from "./EbayOrdersToShip";
 import AmazonOrdersToShip from "./AmazonOrdersToShip";
 import AmazonAddressForm, { needsAddress } from "../AmazonAddressForm";
+import { ItemSoldCell, ShipToCell, type ShipTo } from "../EbayOrderActions";
 import { beep } from "./shared";
 
 /* Inventory > Pick & ship: ONE list of every order waiting to be picked or shipped, from every sales channel,
@@ -24,36 +25,6 @@ import { beep } from "./shared";
      above the list in red until a person approves a drop ship or chooses our own stock. Recording the choice does not
      place the distributor order. */
 
-type ShipInfo = {
-  service: string | null;
-  name: string | null;
-  street1: string | null;
-  street2: string | null;
-  city: string | null;
-  state: string | null;
-  zip: string | null;
-  country: string | null;
-  via_hub: boolean;
-};
-
-/** eBay's service code ("USPSPriority") as words ("USPS Priority"). */
-function serviceName(code: string | null): string {
-  if (!code) return "";
-  return code.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").replace(/_/g, " ");
-}
-
-/** Ship-to address as printable lines: name, street(s), "City, ST 12345", country when not the US. */
-function addressLines(s: ShipInfo): string[] {
-  const out: string[] = [];
-  if (s.name) out.push(s.name);
-  if (s.street1) out.push(s.street1);
-  if (s.street2) out.push(s.street2);
-  const cityLine = [s.city, [s.state, s.zip].filter(Boolean).join(" ")].filter(Boolean).join(", ");
-  if (cityLine) out.push(cityLine);
-  if (s.country && s.country.toUpperCase() !== "US") out.push(s.country);
-  return out;
-}
-
 type Row = {
   channel: string;
   order_ref: string;
@@ -61,6 +32,7 @@ type Row = {
   units: number;
   summary: string | null;
   sub: string | null;
+  ei_sku: string | null; // eBay orders only: our EI- SKU(s) of the items, comma separated
   custom_label: string | null; // eBay orders only: the custom label(s) of the items, comma separated
   status: "pick" | "ship" | "shipped" | "dropship";
   drop_ship: { job_id?: number; stage: string; label: string; po_number: number | null; problem: string | null } | null; // where its drop ship order is
@@ -71,7 +43,7 @@ type Row = {
   urgent: boolean; // waiting for a person to decide: drop ship or our own stock
   urgent_reasons: string[];
   decision: { decision: "dropship" | "stock"; by: string; at: string } | null;
-  ship: ShipInfo | null; // eBay orders only: the shipping method the buyer paid for and where it goes
+  ship: ShipTo | null; // eBay orders only: the shipping method the buyer paid for and where it goes
 };
 type Resp = { total: number; channels: string[]; items: Row[] };
 
@@ -436,7 +408,7 @@ export default function OrderQueue({ active }: { active: boolean }) {
             <col className="w-[7rem]" /> {/* Date (date, time under it) */}
             <col className="w-[7rem]" /> {/* Channel */}
             <col className="w-[11rem]" /> {/* Order # */}
-            <col /> {/* Items: takes the rest */}
+            <col /> {/* Item sold: takes the rest */}
             <col className="w-[16rem]" /> {/* Ship via / Ship to */}
             <col className="w-[5rem]" /> {/* Units */}
             <col className="w-[12rem]" /> {/* Fulfillment source */}
@@ -462,7 +434,7 @@ export default function OrderQueue({ active }: { active: boolean }) {
               <th className="whitespace-nowrap px-3 py-2">Date</th>
               <th className="whitespace-nowrap px-3 py-2">Channel</th>
               <th className="whitespace-nowrap px-3 py-2">Order #</th>
-              <th className="whitespace-nowrap px-3 py-2">Items</th>
+              <th className="whitespace-nowrap px-3 py-2">Item sold</th>
               <th className="whitespace-nowrap px-3 py-2">Ship via / Ship to</th>
               <th className="whitespace-nowrap px-3 py-2">Units</th>
               <th className="whitespace-nowrap px-3 py-2">Fulfillment source</th>
@@ -521,15 +493,7 @@ export default function OrderQueue({ active }: { active: boolean }) {
                     {r.order_ref}
                   </td>
                   <td className="px-3 py-2">
-                    <div className="truncate" title={r.summary ?? ""}>
-                      {r.summary ?? "(no title)"}
-                    </div>
-                    {r.custom_label && (
-                      <div className="truncate text-xs font-medium text-blue-700" title={r.custom_label}>
-                        {r.custom_label}
-                      </div>
-                    )}
-                    {r.sub && <div className="truncate text-xs text-gray-500">{r.sub}</div>}
+                    <ItemSoldCell title={r.summary ?? "(no title)"} titleText={r.summary} sku={r.ei_sku} label={r.custom_label} store={r.sub} />
                     {r.urgent_reasons.map((t) => (
                       <div key={t} className="whitespace-normal text-xs font-semibold text-red-800">
                         URGENT: {t}
@@ -542,23 +506,7 @@ export default function OrderQueue({ active }: { active: boolean }) {
                     ))}
                   </td>
                   <td className="px-3 py-2 align-top text-xs">
-                    {r.ship ? (
-                      <>
-                        <div className="text-sm font-semibold text-gray-900">{serviceName(r.ship.service) || "Shipping method not available"}</div>
-                        {r.ship.via_hub && <div className="font-medium text-amber-700">Via eBay shipping center</div>}
-                        {addressLines(r.ship).length > 0 ? (
-                          <address className="mt-1 not-italic leading-snug text-gray-700">
-                            {addressLines(r.ship).map((t, i) => (
-                              <div key={i} className="break-words">{t}</div>
-                            ))}
-                          </address>
-                        ) : (
-                          <div className="mt-1 text-gray-400">Address not loaded yet</div>
-                        )}
-                      </>
-                    ) : (
-                      <span className="text-gray-400">—</span>
-                    )}
+                    {r.ship ? <ShipToCell ship={r.ship} /> : <span className="text-gray-400">—</span>}
                   </td>
                   <td className="px-3 py-2">{r.units}</td>
                   <td className="whitespace-nowrap px-3 py-2">
