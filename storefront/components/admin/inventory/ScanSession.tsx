@@ -122,20 +122,20 @@ export default function ScanSession({
           : "For an eBay (or other non-website) sale: scan each part you pack. This records what left the shelf. It does not subtract stock again, because the sale already did."}
       </p>
 
-      <div className="grid gap-3 md:grid-cols-[1fr_auto]">
+      <div className="grid items-start gap-3 md:grid-cols-[1fr_auto]">
         <ScanBox ref={scanRef} onScan={handleScan} />
-        <div className="flex items-center gap-3">
-          <label className="text-sm font-medium text-gray-700">
-            <span className="block">Quantity for next scan</span>
+        <div className="flex h-14 items-center gap-3">
+          <label className="flex items-center gap-2 text-sm font-medium text-gray-700">
+            <span>Quantity for next scan</span>
             <input
               type="number"
               min={1}
-              className={`${inputCls} w-28`}
+              className="h-14 w-24 rounded-lg border-2 border-gray-400 bg-white px-3 text-center text-lg text-gray-900 focus:border-black focus:outline-none"
               value={perScan}
               onChange={(e) => setPerScan(Math.max(1, parseInt(e.target.value || "1", 10) || 1))}
             />
           </label>
-          <label className="mt-5 flex items-center gap-1.5 text-xs text-gray-600">
+          <label className="flex items-center gap-1.5 text-xs text-gray-600">
             <input type="checkbox" checked={keepQty} onChange={(e) => setKeepQty(e.target.checked)} />
             keep
           </label>
