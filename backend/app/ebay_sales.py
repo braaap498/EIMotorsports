@@ -1386,7 +1386,7 @@ _LINE_SORTS = {
     "order": "l.ebay_order_id",
     "item": "coalesce(nullif(l.custom_label, ''), l.ebay_item_id)",
     "title": "coalesce(l.title, p.title)",
-    "sku": "p.sku_display",
+    "sku": "nullif(p.sku, 'EI-0000000')",
     "qty": "l.quantity",
     "price": "l.unit_price",
     "state": "l.state",
@@ -1461,7 +1461,7 @@ def _query_lines(
     if q.strip():
         where.append(
             "(l.ebay_order_id ilike :q or l.ebay_item_id ilike :q or l.custom_label ilike :q or l.title ilike :q "
-            "or p.title ilike :q or p.sku_display ilike :q or o.tracking_number ilike :q)"
+            "or p.title ilike :q or p.sku ilike :q or o.tracking_number ilike :q)"
         )
         params["q"] = f"%{q.strip()}%"
     col = _LINE_SORTS.get(sort, _LINE_SORTS["date"])
@@ -1479,7 +1479,7 @@ def _query_lines(
             f"""
             select l.id, l.store, l.ebay_order_id, l.ebay_item_id, l.custom_label, coalesce(l.title, p.title) as title, l.quantity,
                    coalesce(l.pieces_per_sale, 1) as pieces_per_sale, l.quantity * coalesce(l.pieces_per_sale, 1) as units,
-                   l.unit_price, l.state, l.product_id, p.sku_display as sku, coalesce(l.sale_date, l.created_at) as sale_date,
+                   l.unit_price, l.state, l.product_id, nullif(p.sku, 'EI-0000000') as sku, coalesce(l.sale_date, l.created_at) as sale_date,
                    o.id as order_pk, o.cancelled, o.refund_total, o.shipped_at_ebay, o.tracking_number,
                    o.tracking_carrier, o.shipping_service,
                    o.ship_name, o.ship_street1, o.ship_street2, o.ship_city, o.ship_state,

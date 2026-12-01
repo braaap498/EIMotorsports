@@ -25,6 +25,7 @@ const TONE: Record<string, "gray" | "green" | "amber" | "blue"> = {
   released: "gray",
   label_opened: "amber",
   tracking_shipped: "green",
+  cancelled: "gray",
 };
 
 /** Who did what to which order, and when. Search by EIO number, eBay / Amazon / website order number or employee. */
@@ -103,6 +104,7 @@ export default function OrderActivityLog({ active }: { active: boolean }) {
           <option value="label_opened">Label button pressed</option>
           <option value="released">Released</option>
           <option value="tracking_shipped">Tracking entered / shipped</option>
+          <option value="cancelled">Order cancelled</option>
         </select>
         <select
           className={`${inputCls} w-36`}

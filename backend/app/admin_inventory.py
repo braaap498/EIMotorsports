@@ -1387,13 +1387,13 @@ with q as (
               else 'pick' end,
          min(o.shipping_service), min(o.ship_name), min(o.ship_street1), min(o.ship_street2), min(o.ship_city), min(o.ship_state), min(o.ship_zip), min(o.ship_country), bool_or(o.ship_via_hub),
          string_agg(distinct nullif(trim(l.custom_label), ''), ', ' order by nullif(trim(l.custom_label), '')),
-         string_agg(distinct p.sku_display, ', ' order by p.sku_display)
+         string_agg(distinct nullif(p.sku, 'EI-0000000'), ', ' order by nullif(p.sku, 'EI-0000000'))
   from ebay_order_lines l
   join ebay_orders o on o.id = l.order_pk
   left join products p on p.id = l.product_id
   where (l.state = 'reserved' or (l.state = 'dropship' and o.shipped_at_ebay is null))
     and (:q = '' or l.ebay_order_id ilike :like or l.ebay_item_id ilike :like or l.custom_label ilike :like
-         or l.title ilike :like or p.sku_display ilike :like or o.tracking_number ilike :like)
+         or l.title ilike :like or p.sku ilike :like or o.tracking_number ilike :like)
   group by l.order_pk, l.ebay_order_id
   union all
   select 'Amazon'::text, l.amazon_order_id, min(coalesce(l.sale_date, l.created_at)),
@@ -2202,6 +2202,7 @@ def cancel_order(
             ),
             {"by": user.email, "why": (body.reason or "").strip() or None, "id": order.id},
         )
+        order_activity.log_action(db, user, "cancelled", "Website", order.order_number, (body.reason or "").strip() or None)
         db.commit()
         return {
             "ok": True,

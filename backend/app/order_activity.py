@@ -6,6 +6,7 @@ One row each time somebody does something to an order:
   label_opened     pressed "Open eBay label" (we cannot see whether a label was actually bought on eBay)
   released         an eBay line's parts were released (no longer set aside, shelf count unchanged)
   tracking_shipped tracking number entered and the order marked shipped (website and eBay)
+  cancelled        a website order was cancelled (also filled in once, at startup, for website orders cancelled before this was logged)
 
 Opening an order is NOT logged on purpose (releasing an eBay line is: it changes what is set aside).
 
@@ -41,6 +42,7 @@ ACTIONS = {
     "label_opened": "Label button pressed",
     "released": "Released",
     "tracking_shipped": "Tracking entered / shipped",
+    "cancelled": "Order cancelled",
 }
 CHANNELS = ("Website", "eBay", "Amazon")
 EIO_DIGITS = 6
@@ -88,11 +90,39 @@ def ensure_tables() -> None:
         db.execute(text("create index if not exists order_activity_eio_idx on order_activity (eio_number)"))
         db.commit()
         _ready = True
+        _backfill_cancelled(db)
     except Exception:
         db.rollback()
         log.exception("Could not create the order activity tables; the activity log will be skipped until the next restart")
     finally:
         db.close()
+
+
+def _backfill_cancelled(db: Session) -> None:
+    """Website orders cancelled before cancelling was logged get their 'Order cancelled' row (and an EIO number) here. Safe to run on
+    every start: an order that already has the row is skipped. A problem here never stops startup."""
+    try:
+        db.execute(
+            text(
+                "insert into order_eio (channel, order_ref) select 'Website', o.order_number from orders o "
+                "where o.status = 'cancelled' and o.cancelled_at is not null on conflict (channel, order_ref) do nothing"
+            )
+        )
+        db.execute(
+            text(
+                "insert into order_activity (at, user_email, action, channel, order_ref, eio_number, detail) "
+                "select o.cancelled_at, o.cancelled_by, 'cancelled', 'Website', o.order_number, "
+                f"'EIO-' || repeat('0', greatest({EIO_DIGITS} - length(e.seq::text), 0)) || e.seq::text, "
+                "nullif(btrim(coalesce(o.cancel_reason, '')), '') "
+                "from orders o join order_eio e on e.channel = 'Website' and e.order_ref = o.order_number "
+                "where o.status = 'cancelled' and o.cancelled_at is not null "
+                "and not exists (select 1 from order_activity a where a.action = 'cancelled' and a.channel = 'Website' and a.order_ref = o.order_number)"
+            )
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        log.exception("Could not fill in earlier cancelled orders in the order activity log; they will be tried again at the next start")
 
 
 def eio_for(db: Session, channel: str, order_ref: str) -> str:
@@ -197,15 +227,20 @@ def _names() -> dict[str, str]:
         return {}
 
 
+# The EIO number shown in the list is worked out from the order's number in order_eio, NOT read from the text saved with the
+# row, so an old row always shows the current EIO-000001 form. A row with no entry in order_eio shows what was saved with it.
+_EIO_SQL = f"coalesce('EIO-' || repeat('0', greatest({EIO_DIGITS} - length(e.seq::text), 0)) || e.seq::text, a.eio_number)"
+_ACTIVITY_FROM = "from order_activity a left join order_eio e on e.channel = a.channel and e.order_ref = a.order_ref"
+
 # what each column heading sorts by (a fixed list, so nothing the browser sends ever reaches the SQL)
 _ACTIVITY_SORTS = {
-    "date": "at",
-    "employee": "lower(user_email)",
-    "action": "action",
-    "eio": "eio_number",
-    "channel": "channel",
-    "order": "order_ref",
-    "detail": "detail",
+    "date": "a.at",
+    "employee": "lower(a.user_email)",
+    "action": "a.action",
+    "eio": _EIO_SQL,
+    "channel": "a.channel",
+    "order": "a.order_ref",
+    "detail": "a.detail",
 }
 
 
@@ -231,12 +266,12 @@ def activity(
     term = (q or "").strip()
     if term:
         params["q"] = f"%{term.replace('%', '').replace('_', '')}%"
-        where.append("(eio_number ilike :q or order_ref ilike :q or user_email ilike :q or detail ilike :q)")
+        where.append(f"({_EIO_SQL} ilike :q or a.eio_number ilike :q or a.order_ref ilike :q or a.user_email ilike :q or a.detail ilike :q)")
     if action:
-        where.append("action = :action")
+        where.append("a.action = :action")
         params["action"] = action
     if channel:
-        where.append("channel = :channel")
+        where.append("a.channel = :channel")
         params["channel"] = channel
     for key, raw, op in (("df", date_from, ">="), ("dt", date_to, "<")):
         if raw.strip():
@@ -245,15 +280,15 @@ def activity(
             except ValueError:
                 raise HTTPException(422, "Dates must look like 2026-11-07.")
             params[key] = d if key == "df" else d + timedelta(days=1)  # "to" includes the whole last day
-            where.append(f"at {op} :{key}")
+            where.append(f"a.at {op} :{key}")
     clause = ("where " + " and ".join(where)) if where else ""
     col = _ACTIVITY_SORTS.get(sort, _ACTIVITY_SORTS["date"])
     direction = "asc" if dir == "asc" else "desc"
-    total = db.execute(text(f"select count(*) from order_activity {clause}"), params).scalar() or 0
+    total = db.execute(text(f"select count(*) {_ACTIVITY_FROM} {clause}"), params).scalar() or 0
     rows = db.execute(
         text(
-            f"select id, at, user_email, action, channel, order_ref, eio_number, detail from order_activity {clause} "
-            f"order by {col} {direction} nulls last, at desc, id desc limit :limit offset :offset"
+            f"select a.id, a.at, a.user_email, a.action, a.channel, a.order_ref, {_EIO_SQL} as eio_number, a.detail {_ACTIVITY_FROM} {clause} "
+            f"order by {col} {direction} nulls last, a.at desc, a.id desc limit :limit offset :offset"
         ),
         params,
     ).all()
