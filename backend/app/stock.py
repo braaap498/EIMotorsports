@@ -73,7 +73,7 @@ def _alt_units_sql(k: str, p: str, excl: str | None = None) -> str:
         "select coalesce(sum(x.units), 0) as units from ("
         "select p3.id, max(greatest(0, coalesce(p3.quantity_on_hand, 0) - " + set_aside_sql("p3") + ") "
         "  * (case when pa.product_a = p2.id then 1.0 / greatest(pa.qty_ratio, 0.0001) else pa.qty_ratio end) "
-        "  * greatest(coalesce(k2.quantity, 1), 1)) as units "
+        "  * (select max(greatest(coalesce(k5.quantity, 1), 1)) from product_kit_parts k5 where k5.product_id = p3.id)) as units "
         "from product_kit_parts k2 join products p2 on p2.id = k2.product_id "
         "join part_alternatives pa on (pa.product_a = p2.id or pa.product_b = p2.id) "
         "join products p3 on p3.id = (case when pa.product_a = p2.id then pa.product_b else pa.product_a end) "
@@ -81,11 +81,8 @@ def _alt_units_sql(k: str, p: str, excl: str | None = None) -> str:
         f"  and p2.id <> {excl} and p3.id <> {excl} "
         "  and (select count(*) from product_kit_parts k3 where k3.product_id = p2.id) = 1 "
         "  and (select count(*) from product_kit_parts k4 where k4.product_id = p3.id) = 1 "
-        # not allowed (so never counted): a kit piece or a single-part product with a quantity above 1, or a pair that is not 1-for-1
-        "  and greatest(coalesce(k.quantity, 1), 1) = 1 "
-        "  and greatest(coalesce(k2.quantity, 1), 1) = 1 "
+        # not allowed (so never counted): a pair that is not a straight piece-for-piece swap (qty_ratio 1)
         "  and pa.qty_ratio = 1 "
-        "  and (select count(*) from product_kit_parts k5 where k5.product_id = p3.id and greatest(coalesce(k5.quantity, 1), 1) = 1) = 1 "
         "group by p3.id) x"
     )
 
@@ -215,7 +212,8 @@ def take_kit_components(db: Session, kit_id: int, units: int, ref: str, by: str,
                             continue
                         # a_is_orig: one original unit = qty_ratio alternative units; the other way round it is the inverse
                         r = float(ratio.qty_ratio) if ratio.a_is_orig else 1.0 / max(float(ratio.qty_ratio), 0.0001)
-                        need_alt = max(1, -(-int(round(alt_units * r * 1000)) // 1000))
+                        per = int(db.execute(text("select max(greatest(coalesce(quantity, 1), 1)) from product_kit_parts where product_id = :p"), {"p": alt}).scalar() or 1)  # pieces one alternative product holds
+                        need_alt = max(1, -(-int(round(alt_units * r * 1000 / per)) // 1000))
                         locked_alt = lock_products(db, [alt])
                         before = int(locked_alt[alt].quantity_on_hand or 0) if alt in locked_alt else 0
                         take = min(need_alt, max(before, 0))

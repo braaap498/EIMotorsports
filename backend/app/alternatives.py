@@ -53,7 +53,7 @@ def _is_single(db: Session, pid: int) -> bool:
 
 
 def _piece_qty(db: Session, pid: int) -> int:
-    """The quantity set on a single-part product's own line (how many pieces one unit of it holds). Above 1, it can't be used as an alternative or have one."""
+    """The quantity set on a single-part product's own line: how many pieces one unit of it holds (a "Set of 3" holds 3)."""
     return int(db.execute(text("select max(greatest(coalesce(quantity, 1), 1)) from product_kit_parts where product_id = :p"), {"p": pid}).scalar() or 1)
 
 
@@ -114,8 +114,6 @@ def validate_substitutions(db: Session, kit_id: int, subs: dict, units: int = 1)
         if owner != kit_id:
             raise HTTPException(400, "A part to replace is not a piece of that kit.")
         qty = db.execute(text("select greatest(coalesce(quantity, 1), 1) from product_kit_parts where id = :k"), {"k": kl}).scalar() or 1
-        if int(qty) > 1:
-            raise HTTPException(400, "Alternatives can only be used on a kit piece with a quantity of 1.")
         ratio = None
         for orig in stock_products_for_kit_part(db, kl):
             row = db.execute(
@@ -130,9 +128,8 @@ def validate_substitutions(db: Session, kit_id: int, subs: dict, units: int = 1)
             raise HTTPException(400, "That part is not an approved alternative for this kit piece.")
         if abs(ratio - 1.0) > 1e-9:
             raise HTTPException(400, "That alternative is not a 1-for-1 swap, so it can't be used.")
-        if _piece_qty(db, alt) > 1 or any(_piece_qty(db, o) > 1 for o in stock_products_for_kit_part(db, kl)):
-            raise HTTPException(400, "A product with a quantity above 1 can't be used as, or swapped for, an alternative.")
-        need_total[alt] = need_total.get(alt, 0.0) + alt_units * ratio
+        per = _piece_qty(db, alt)  # pieces one unit of the alternative holds; the pieces the kit needs are converted into alternative units with it
+        need_total[alt] = need_total.get(alt, 0.0) + alt_units * ratio / max(per, 1)
     for alt, need in need_total.items():
         row = db.execute(text(f"select sku_display, {available_sql('p')} as q from products p where p.id = :i"), {"i": alt}).first()
         if not row or row.q < int(-(-need // 1)):
@@ -194,15 +191,13 @@ def by_kit(kit_id: int, db: Session = Depends(get_db)):
         ).all()
         stock_out = []
         for r in info:
-            blocked = _piece_qty(db, r.id) > 1  # a single-part product with a quantity above 1 can't have alternatives
-            usable = int(ln.quantity or 1) <= 1 and not blocked  # alternatives only for a piece with quantity 1, and only straight 1-for-1 pairs
             alts = [
-                {"id": a.id, "product_id": a.product_id, "sku": a.sku, "title": a.title, "qty_ratio": float(a.qty_ratio), "quantity_on_hand": int(a.available or 0)}
+                {"id": a.id, "product_id": a.product_id, "sku": a.sku, "title": a.title, "qty_ratio": float(a.qty_ratio), "pieces_per_unit": _piece_qty(db, a.product_id), "quantity_on_hand": int(a.available or 0)}
                 for a in alternatives_of(db, r.id)
-                if usable and abs(float(a.qty_ratio) - 1.0) <= 1e-9 and _piece_qty(db, a.product_id) <= 1
+                if abs(float(a.qty_ratio) - 1.0) <= 1e-9
             ]
-            stock_out.append({"id": r.id, "sku": r.sku, "title": r.title, "quantity_on_hand": int(r.available or 0), "alternatives": alts, "qty_blocked": blocked})
-        out.append({"kit_part_id": ln.id, "part_number": ln.part_number, "quantity": int(ln.quantity or 1), "alternatives_allowed": int(ln.quantity or 1) <= 1, "stock": stock_out})
+            stock_out.append({"id": r.id, "sku": r.sku, "title": r.title, "quantity_on_hand": int(r.available or 0), "alternatives": alts})
+        out.append({"kit_part_id": ln.id, "part_number": ln.part_number, "quantity": int(ln.quantity or 1), "stock": stock_out})
     return {"kit_id": kit_id, "is_kit": True, "parts": out}
 
 
@@ -222,8 +217,6 @@ def add_alternative(body: AltIn, db: Session = Depends(get_db), user: AuthUser =
     for pid in (body.product_a, body.product_b):
         if not _is_single(db, pid):
             raise HTTPException(400, "Alternatives are set between single-part products, not kits.")
-        if _piece_qty(db, pid) > 1:
-            raise HTTPException(400, "That product has a quantity above 1, so it can't be used as an alternative or have one assigned.")
     exists = db.execute(
         text("select 1 from part_alternatives where (product_a = :a and product_b = :b) or (product_a = :b and product_b = :a)"),
         {"a": body.product_a, "b": body.product_b},

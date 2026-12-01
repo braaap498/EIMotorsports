@@ -6,9 +6,9 @@ import { useState } from "react";
 import { api } from "../../../lib/adminApi";
 import { Badge, btn2Cls } from "../ui";
 
-export type Alt = { id: number; product_id: number; sku: string; title: string; qty_ratio: number; quantity_on_hand: number };
-export type Stock = { id: number; sku: string; title: string; quantity_on_hand: number; alternatives: Alt[]; qty_blocked?: boolean };
-export type Part = { kit_part_id: number; part_number: string; quantity: number; alternatives_allowed?: boolean; stock: Stock[] };
+export type Alt = { id: number; product_id: number; sku: string; title: string; qty_ratio: number; pieces_per_unit?: number; quantity_on_hand: number };
+export type Stock = { id: number; sku: string; title: string; quantity_on_hand: number; alternatives: Alt[] };
+export type Part = { kit_part_id: number; part_number: string; quantity: number; stock: Stock[] };
 /** progress of one kit piece: got = pieces of the ORIGINAL part scanned or entered so far; manual = some were entered by hand (found by EI SKU / label, never a blind tick);
  *  alt = the approved alternative being used, altGot = how many pieces of this kit piece came from it. A piece can be split: some pieces original, the rest alternative. */
 export type PieceState = { got: number; manual: boolean; alt: { product_id: number; sku: string; title: string } | null; altGot: number };
@@ -58,7 +58,7 @@ export function scanIntoKit(
         if (pieceDone(p, k.units, prog[k.kitId] ?? {})) { sawFull = true; continue; }
         if (st.alt && st.alt.product_id !== productId) { altError = `${p.part_number} already uses alternative ${st.alt.sku}. Use one alternative per piece (Undo to change it).`; continue; }
         const need = pieceNeed(p, k.units);
-        const eq = Math.max(1, Math.ceil(qty / Math.max(alt.qty_ratio, 0.0001))); // pieces of the original this many alternative units stand in for
+        const eq = Math.max(1, qty * Math.max(1, alt.pieces_per_unit ?? 1)); // pieces of the kit piece this many alternative units stand in for (e.g. 3 single units = 3 pieces)
         if (st.got + st.altGot + eq > need) { altError = `Only ${need - st.got - st.altGot} more of ${p.part_number} needed for this kit.`; continue; }
         const next = { ...(prog[k.kitId] ?? {}), [p.kit_part_id]: { ...st, altGot: st.altGot + eq, alt: { product_id: alt.product_id, sku: alt.sku, title: alt.title } } };
         return { prog: { ...prog, [k.kitId]: next }, text: `+${qty}  ${alt.sku} — alternative for ${p.part_number}` };
