@@ -18,7 +18,7 @@ export default function AlternativesSetup() {
 
   async function load(k: PickRow) {
     try {
-      const r = (await api(`/inventory/alternatives/by-kit/${k.id}`)) as { parts: Part[] };
+      const r = await api<{ parts: Part[] }>(`/inventory/alternatives/by-kit/${k.id}`);
       setParts(r.parts); setErr("");
     } catch (e) { setErr(errMsg(e)); }
   }

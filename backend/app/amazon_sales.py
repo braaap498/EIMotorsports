@@ -714,7 +714,8 @@ def take_stock_for_reference(db: Session, reference: str, merged: dict, email: s
                     text("insert into inventory_transactions (product_id, transaction_type, quantity_change, reference, legacy_created_by) values (:p, 'Adjustment', :d, :r, :by)"),
                     {"p": pid, "d": after - before, "r": f"Picked for Amazon order {ln.amazon_order_id}", "by": email},
                 )
-            take_kit_components(db, pid, take, ln.amazon_order_id, email)  # a kit's parts come off the single-part products
+            # a kit's parts come off the single-part products; a swapped piece comes off its approved alternative
+            take_kit_components(db, pid, take, ln.amazon_order_id, email, substitutions=m.get("subs") or None)
             if int(res.quantity) - take > 0:
                 db.execute(text("update stock_reservations set quantity = quantity - :t where id = :i"), {"t": take, "i": res.id})
             else:

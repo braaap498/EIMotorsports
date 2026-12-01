@@ -62,21 +62,26 @@ def same_part_sql(k: str = "k", k2: str = "k2") -> str:
     )
 
 
-def _alt_units_sql(k: str, p: str) -> str:
-    """SQL (a subquery body): pieces of kit line `k`'s part that its approved ALTERNATIVES (table part_alternatives) add to our shelf.
+def _alt_units_sql(k: str, p: str, excl: str | None = None) -> str:
+    """SQL (a subquery body, one row): pieces of kit line `k`'s part that its approved ALTERNATIVES (table part_alternatives) add to our shelf.
     Alternatives are between single-part products and work both ways. part_alternatives.qty_ratio = units of B used per unit of A, so
-    when the matching product is A one free B covers 1/ratio of it, and when it is B one free A covers `ratio` of it."""
+    when the matching product is A one free B covers 1/ratio of it, and when it is B one free A covers `ratio` of it.
+    Each alternative product is counted ONCE per line (its stock can only be used once), however many stock products list it.
+    `excl` is the SQL for the kit's own id (default `{p}.id`)."""
+    excl = excl or f"{p}.id"
     return (
-        "select sum(greatest(0, coalesce(p3.quantity_on_hand, 0) - " + set_aside_sql("p3") + ") "
+        "select coalesce(sum(x.units), 0) as units from ("
+        "select p3.id, max(greatest(0, coalesce(p3.quantity_on_hand, 0) - " + set_aside_sql("p3") + ") "
         "  * (case when pa.product_a = p2.id then 1.0 / greatest(pa.qty_ratio, 0.0001) else pa.qty_ratio end) "
         "  * greatest(coalesce(k2.quantity, 1), 1)) as units "
         "from product_kit_parts k2 join products p2 on p2.id = k2.product_id "
         "join part_alternatives pa on (pa.product_a = p2.id or pa.product_b = p2.id) "
         "join products p3 on p3.id = (case when pa.product_a = p2.id then pa.product_b else pa.product_a end) "
         f"where {same_part_sql(k, 'k2')} "
-        f"  and p2.id <> {p}.id and p3.id <> {p}.id "
+        f"  and p2.id <> {excl} and p3.id <> {excl} "
         "  and (select count(*) from product_kit_parts k3 where k3.product_id = p2.id) = 1 "
-        "  and (select count(*) from product_kit_parts k4 where k4.product_id = p3.id) = 1"
+        "  and (select count(*) from product_kit_parts k4 where k4.product_id = p3.id) = 1 "
+        "group by p3.id) x"
     )
 
 

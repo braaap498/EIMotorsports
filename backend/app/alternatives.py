@@ -84,21 +84,36 @@ def stock_products_for_kit_part(db: Session, kit_part_id: int) -> list[int]:
     ]
 
 
-def validate_substitutions(db: Session, kit_id: int, subs: dict) -> None:
-    """Raises 400 unless every {kit_part_id: alt_product_id} is a line of this kit and an approved alternative of the product that is that part."""
+def validate_substitutions(db: Session, kit_id: int, subs: dict, units: int = 1) -> None:
+    """Raises 400 unless the product is a KIT and every {kit_part_id: alt_product_id} is a line of that kit, an approved alternative of the
+    product that is that part, and has enough stock on the shelf for `units` kits. Alternatives are for kits only, never single parts."""
+    if not subs:
+        return
+    if (db.execute(text("select count(*) from product_kit_parts where product_id = :p"), {"p": kit_id}).scalar() or 0) < 2:
+        raise HTTPException(400, "Alternative parts can only be used for kits, not for a single part.")
+    need_total: dict[int, float] = {}
     for kl, alt in subs.items():
         owner = db.execute(text("select product_id from product_kit_parts where id = :k"), {"k": kl}).scalar()
         if owner != kit_id:
             raise HTTPException(400, "A part to replace is not a piece of that kit.")
-        ok = any(
-            db.execute(
-                text("select 1 from part_alternatives where (product_a = :a and product_b = :b) or (product_a = :b and product_b = :a)"),
+        qty = db.execute(text("select greatest(coalesce(quantity, 1), 1) from product_kit_parts where id = :k"), {"k": kl}).scalar() or 1
+        ratio = None
+        for orig in stock_products_for_kit_part(db, kl):
+            row = db.execute(
+                text("select qty_ratio, product_a from part_alternatives where (product_a = :a and product_b = :b) or (product_a = :b and product_b = :a)"),
                 {"a": orig, "b": alt},
             ).first()
-            for orig in stock_products_for_kit_part(db, kl)
-        )
-        if not ok:
+            if row:
+                r = float(row.qty_ratio)
+                ratio = r if row.product_a == orig else 1.0 / max(r, 0.0001)
+                break
+        if ratio is None:
             raise HTTPException(400, "That part is not an approved alternative for this kit piece.")
+        need_total[alt] = need_total.get(alt, 0.0) + qty * max(int(units), 1) * ratio
+    for alt, need in need_total.items():
+        row = db.execute(text("select sku_display, coalesce(quantity_on_hand, 0) as q from products where id = :i"), {"i": alt}).first()
+        if not row or row.q < int(-(-need // 1)):
+            raise HTTPException(400, f"Not enough of alternative {row.sku_display if row else alt} on the shelf to use it for this pick.")
 
 
 @router.get("")
@@ -110,28 +125,30 @@ def list_for_product(product_id: int = Query(...), db: Session = Depends(get_db)
 @router.get("/by-kit/{kit_id}")
 @needs("inventory.ship")
 def by_kit(kit_id: int, db: Session = Depends(get_db)):
-    """Each piece of a kit with its stock product(s) and their alternatives, for the pick screen and the setup screen."""
+    """Each piece of a kit with its stock product(s) and their approved alternatives, for the pick screens and the setup screen.
+    Shape: {kit_id, is_kit, parts: [{kit_part_id, part_number, quantity, stock: [{id, sku, title, quantity_on_hand, alternatives: [...]}]}]}.
+    quantity_on_hand here is the FREE stock (on hand minus set aside). A product that is not a kit (fewer than 2 lines) returns parts = []."""
     lines = db.execute(
         text("select id, part_number, quantity from product_kit_parts where product_id = :k order by sort_order, id"), {"k": kit_id}
     ).all()
+    if len(lines) < 2:
+        return {"kit_id": kit_id, "is_kit": False, "parts": []}
     out = []
     for ln in lines:
         stock = stock_products_for_kit_part(db, ln.id)
         info = db.execute(
-            text(f"select id, sku_display as sku, title, {available_sql('p')} as available from products p where p.id = any(cast(:i as bigint[]))"),
+            text(f"select id, sku_display as sku, title, {available_sql('p')} as available from products p where p.id = any(cast(:i as bigint[])) order by sku_display"),
             {"i": stock},
         ).all()
-        alts: dict = {}
-        for pid in stock:
-            for a in alternatives_of(db, pid):
-                alts[a.product_id] = dict(a._mapping)
-        out.append(
-            {
-                "kit_part_id": ln.id, "part_number": ln.part_number, "quantity": ln.quantity,
-                "stock_products": [dict(r._mapping) for r in info], "alternatives": list(alts.values()),
-            }
-        )
-    return {"kit_id": kit_id, "pieces": out}
+        stock_out = []
+        for r in info:
+            alts = [
+                {"id": a.id, "product_id": a.product_id, "sku": a.sku, "title": a.title, "qty_ratio": float(a.qty_ratio), "quantity_on_hand": int(a.available or 0)}
+                for a in alternatives_of(db, r.id)
+            ]
+            stock_out.append({"id": r.id, "sku": r.sku, "title": r.title, "quantity_on_hand": int(r.available or 0), "alternatives": alts})
+        out.append({"kit_part_id": ln.id, "part_number": ln.part_number, "quantity": int(ln.quantity or 1), "stock": stock_out})
+    return {"kit_id": kit_id, "is_kit": True, "parts": out}
 
 
 class AltIn(BaseModel):

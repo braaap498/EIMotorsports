@@ -1212,7 +1212,7 @@ def feed_analytics(db: Session, store: str, order_pks: Optional[list] = None) ->
 # --------------------------------------------------------------------------
 # scanning a part out for an eBay order (called from the Ship screen)
 # --------------------------------------------------------------------------
-def _take_line(db: Session, line, pid: int, take: int, email: str, ref: str) -> None:
+def _take_line(db: Session, line, pid: int, take: int, email: str, ref: str, subs: Optional[dict] = None) -> None:
     lock_products(db, [pid])
     res = db.execute(
         text("select id, quantity from stock_reservations where ebay_order_line_id = :l and status = 'reserved' for update"),
@@ -1243,7 +1243,8 @@ def _take_line(db: Session, line, pid: int, take: int, email: str, ref: str) -> 
                 text("update sales_transactions set inventory_transaction_id = coalesce(inventory_transaction_id, :t) where id = :s"),
                 {"t": tid, "s": line.sales_transaction_id},
             )
-    take_kit_components(db, pid, take, ref, email)  # a kit has no stock of its own: its parts come off the single-part products
+    # a kit has no stock of its own: its parts come off the single-part products; a swapped piece comes off its approved alternative
+    take_kit_components(db, pid, take, ref, email, substitutions=subs or None)
     if res.quantity - take > 0:
         db.execute(text("update stock_reservations set quantity = quantity - :t where id = :id"), {"t": take, "id": res.id})
     else:
@@ -1274,7 +1275,7 @@ def take_stock_for_reference(db: Session, reference: str, merged: dict, email: s
             ).scalar()
             take = min(left, int(res_qty))
             if take > 0:
-                _take_line(db, ln, pid, take, email, ln.ebay_order_id)
+                _take_line(db, ln, pid, take, email, ln.ebay_order_id, m.get("subs"))
                 left -= take
                 touched.append(ln.id)
     return touched

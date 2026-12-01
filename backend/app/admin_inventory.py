@@ -1964,13 +1964,6 @@ def ship(body: ShipIn, db: Session = Depends(get_db), user: AuthUser = Depends(c
                 if m["qty"] > left:
                     db.rollback()
                     raise HTTPException(400, f"Too many scanned for a part on this order (only {left} still to pick).")
-            for pid, m in merged.items():
-                if m.get("subs"):
-                    try:
-                        alternatives.validate_substitutions(db, pid, m["subs"])  # BEFORE any stock moves: take_kit_components never raises
-                    except HTTPException:
-                        db.rollback()
-                        raise
             remaining_after = {
                 pid: ordered[pid] - shipped.get(pid, 0) - merged.get(pid, {"qty": 0})["qty"] for pid in ordered
             }
@@ -1980,6 +1973,16 @@ def ship(body: ShipIn, db: Session = Depends(get_db), user: AuthUser = Depends(c
                 raise HTTPException(409, "Not every item on the order has been scanned yet.")
         elif not (body.reference or "").strip():
             raise HTTPException(400, "Enter the eBay (or other) order number so this shipment can be traced.")
+
+        # Swapped kit pieces are checked for EVERY source (website, eBay, Amazon, other) BEFORE any stock moves,
+        # because take_kit_components never raises and would otherwise skip a bad swap silently.
+        for pid, m in merged.items():
+            if m.get("subs"):
+                try:
+                    alternatives.validate_substitutions(db, pid, m["subs"], units=m["qty"])
+                except HTTPException:
+                    db.rollback()
+                    raise
 
         _open_batch(
             db, body.batch_id, "ship", user,
@@ -2038,6 +2041,28 @@ def ship(body: ShipIn, db: Session = Depends(get_db), user: AuthUser = Depends(c
     except Exception as exc:
         db.rollback()
         raise HTTPException(500, f"Pick failed and was rolled back; nothing changed. ({type(exc).__name__})")
+
+
+@router.get("/ship-lines")
+@needs("inventory.ship")
+def ship_lines(reference: str = Query(..., max_length=100), db: Session = Depends(get_db)):
+    """The parts still to pick on an eBay or Amazon order (by order number), so the pick screen can show a kit as its pieces."""
+    ref = reference.strip()
+    if not ref:
+        return {"channel": None, "items": []}
+    amazon = amazon_sales.is_amazon_order(db, ref)
+    table, col = ("amazon_order_lines", "amazon_order_id") if amazon else ("ebay_order_lines", "ebay_order_id")
+    rows = db.execute(
+        text(
+            f"select l.product_id, p.sku_display as sku, p.title, sum(l.quantity * coalesce(l.pieces_per_sale, 1)) as units, "
+            f"(select count(*) from product_kit_parts k where k.product_id = l.product_id) >= 2 as is_kit "
+            f"from {table} l join products p on p.id = l.product_id "
+            f"where lower(l.{col}) = lower(:r) and l.state = 'reserved' and l.product_id is not null "
+            f"group by l.product_id, p.sku_display, p.title order by min(l.id)"
+        ),
+        {"r": ref},
+    ).all()
+    return {"channel": "Amazon" if amazon else "eBay", "items": [{"product_id": r.product_id, "sku": r.sku, "title": r.title, "units": int(r.units), "is_kit": bool(r.is_kit)} for r in rows]}
 
 
 class ShortIn(BaseModel):

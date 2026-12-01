@@ -6,6 +6,7 @@ import { useAccess } from "../AdminAccess";
 import { Badge, Notice, btnCls, btn2Cls, dangerCls, inputCls } from "../ui";
 import ScanBox from "./ScanBox";
 import { beep, lookupCode, newId } from "./shared";
+import KitPieceList, { kitDone, kitHasManual, kitSubs, loadKitParts, scanIntoKit, type KitParts, type KitProg } from "./KitPieces";
 
 type Item = {
   item_id: number;
@@ -73,6 +74,10 @@ export default function WebOrderShip({
   const scanRef = useRef<HTMLInputElement>(null);
   const [order, setOrder] = useState<Order | null>(null);
   const [scanned, setScanned] = useState<Record<number, number>>({});
+  // Kits are picked piece by piece; a kit counts as picked only when every piece is scanned, entered manually or swapped for an alternative.
+  const [kitParts, setKitParts] = useState<KitParts>({});
+  const [kitProg, setKitProg] = useState<Record<number, KitProg>>({});
+  const [manualPids, setManualPids] = useState<Record<number, boolean>>({}); // single parts entered by hand (damaged barcode)
   const [list, setList] = useState<ToShip[]>([]);
   const [batchId, setBatchId] = useState(newId);
   const [perScan, setPerScan] = useState(1);
@@ -117,6 +122,17 @@ export default function WebOrderShip({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openNumber, active]);
+  useEffect(() => {
+    if (!order || order.status !== "paid" || order.picked_at) return;
+    let live = true;
+    const ids = Array.from(new Set(order.items.filter((i) => i.product_id != null && i.ordered - i.shipped_before > 0).map((i) => i.product_id as number)));
+    Promise.all(ids.map((id) => loadKitParts(id).then((parts) => [id, parts] as const).catch(() => [id, []] as const))).then((rows) => {
+      if (live) setKitParts(Object.fromEntries(rows.filter(([, parts]) => parts.length > 0)));
+    });
+    return () => {
+      live = false;
+    };
+  }, [order?.order_number, order?.status, order?.picked_at]); // eslint-disable-line react-hooks/exhaustive-deps
   const hadOrder = useRef(false);
   useEffect(() => {
     if (order) hadOrder.current = true;
@@ -138,10 +154,20 @@ export default function WebOrderShip({
     setCarrier("");
   }
 
-  const left = (i: Item) => (i.product_id == null ? 0 : i.ordered - i.shipped_before - (scanned[i.product_id] ?? 0));
+  // units of an item still to pick before this session's scans; for a kit this is the number of kits the pieces must cover
+  const toPick = (i: Item) => i.ordered - i.shipped_before;
+  const kitOf = (i: Item) => (i.product_id != null && (kitParts[i.product_id]?.length ?? 0) > 0 ? kitParts[i.product_id] : null);
+  // a kit counts as scanned (all its units) only when every piece is done
+  const scannedEff: Record<number, number> = { ...scanned };
+  if (order)
+    for (const i of order.items) {
+      const parts = kitOf(i);
+      if (parts && i.product_id != null) scannedEff[i.product_id] = kitDone(parts, toPick(i), kitProg[i.product_id] ?? {}) ? toPick(i) : 0;
+    }
+  const left = (i: Item) => (i.product_id == null ? 0 : i.ordered - i.shipped_before - (scannedEff[i.product_id] ?? 0));
   const scannable = order ? order.items.filter((i) => i.product_id != null) : [];
   const complete = !!order && order.items.length > 0 && order.items.every((i) => i.product_id != null && left(i) === 0);
-  const scannedUnits = Object.values(scanned).reduce((a, b) => a + b, 0);
+  const scannedUnits = Object.values(scannedEff).reduce((a, b) => a + b, 0);
   const totalLeft = order ? order.items.reduce((n, i) => n + Math.max(0, left(i)), 0) : 0;
   const pickedUnits = order ? order.items.reduce((n, i) => n + i.shipped_before, 0) : 0;
 
@@ -165,6 +191,8 @@ export default function WebOrderShip({
       const o = await fetchOrder(num);
       setOrder(o);
       setScanned({});
+      setKitProg({});
+      setManualPids({});
       setBatchId(newId());
       resetPanels();
       setRefundAmt(((o.total_cents - o.refunded_cents) / 100).toFixed(2));
@@ -204,6 +232,29 @@ export default function WebOrderShip({
         return;
       }
       const item = order.items.find((i) => i.product_id === r.product!.id);
+      if (item && kitOf(item)) {
+        beep(false);
+        setFlash({ kind: "error", text: `${item.sku} is a kit. Scan each of its pieces (or use Pick manually / Select alternative on a piece).` });
+        return;
+      }
+      if (!item || left(item) === 0) {
+        // not a plain line that still needs this part: it may be a piece of a kit on the order
+        const kits = order.items.filter((i) => kitOf(i)).map((i) => ({ kitId: i.product_id as number, units: toPick(i) }));
+        const hit = scanIntoKit(kits, kitParts, kitProg, r.product.id, perScan);
+        if (hit && "error" in hit) {
+          beep(false);
+          setFlash({ kind: "error", text: hit.error });
+          return;
+        }
+        if (hit) {
+          setKitProg(hit.prog);
+          setPerScan(1);
+          beep(true);
+          setFlash({ kind: "success", text: hit.text });
+          focus();
+          return;
+        }
+      }
       if (!item) {
         beep(false);
         setFlash({ kind: "error", text: `WRONG PART — ${r.product.sku} (${r.product.title}) is not on this order.` });
@@ -244,12 +295,22 @@ export default function WebOrderShip({
           batch_id: batchId,
           order_number: order.order_number,
           partial: !complete,
-          lines: Object.entries(scanned)
+          lines: Object.entries(scannedEff)
             .filter(([, q]) => q > 0)
-            .map(([pid, q]) => ({ product_id: Number(pid), quantity: q })),
+            .map(([pid, q]) => {
+              const id = Number(pid);
+              const parts = kitParts[id];
+              if (parts?.length) {
+                const prog = kitProg[id] ?? {};
+                return { product_id: id, quantity: q, manual: kitHasManual(parts, prog), substitutions: kitSubs(parts, prog) };
+              }
+              return { product_id: id, quantity: q, manual: !!manualPids[id] };
+            }),
         },
       });
       setScanned({});
+      setKitProg({});
+      setManualPids({});
       setBatchId(newId());
       loadList();
       if (r.fully_picked) {
@@ -268,6 +329,8 @@ export default function WebOrderShip({
         setFlash({ kind: "success", text: "That pick was already saved the first time." });
         setOrder(null);
         setScanned({});
+        setKitProg({});
+        setManualPids({});
         setBatchId(newId());
         loadList();
       } else {
@@ -364,6 +427,8 @@ export default function WebOrderShip({
       );
       await refreshOrder(order.order_number);
       setScanned({});
+      setKitProg({});
+      setManualPids({});
       resetPanels();
       loadList();
       setFlash({
@@ -534,6 +599,8 @@ export default function WebOrderShip({
               onClick={() => {
                 setOrder(null);
                 setScanned({});
+                setKitProg({});
+                setManualPids({});
                 resetPanels();
                 setFlash({ kind: "info", text: "Order closed. Anything scanned but not committed was not saved." });
                 loadList();
@@ -600,7 +667,7 @@ export default function WebOrderShip({
           <ul className="divide-y divide-gray-100 rounded-lg border border-gray-200 bg-white">
             {order.items.map((i) => {
               const done = i.product_id != null && left(i) === 0;
-              const got = i.product_id != null ? i.shipped_before + (scanned[i.product_id] ?? 0) : 0;
+              const got = i.product_id != null ? i.shipped_before + (scannedEff[i.product_id] ?? 0) : 0;
               const canFlag = stage === "pick" && i.product_id != null && !done;
               return (
                 <li key={i.item_id} className={`px-4 py-3 ${done ? "bg-green-50" : i.short_qty > 0 ? "bg-red-50" : ""}`}>
@@ -632,6 +699,35 @@ export default function WebOrderShip({
                       {done ? <Badge tone="green">done</Badge> : <Badge tone="amber">{left(i)} to go</Badge>}
                     </div>
                   </div>
+                  {stage === "pick" && i.product_id != null && toPick(i) > 0 && kitOf(i) && (
+                    <div className="mt-2 pl-[68px]">
+                      <KitPieceList
+                        kitId={i.product_id}
+                        kitSku={i.sku ?? ""}
+                        kitTitle={i.title}
+                        units={toPick(i)}
+                        parts={kitOf(i)!}
+                        prog={kitProg[i.product_id] ?? {}}
+                        onChange={(next) => setKitProg((k) => ({ ...k, [i.product_id as number]: next }))}
+                      />
+                    </div>
+                  )}
+                  {stage === "pick" && i.product_id != null && !done && !kitOf(i) && (
+                    <div className="mt-2 pl-[68px]">
+                      <button
+                        type="button"
+                        className="text-xs font-medium underline"
+                        onClick={() => {
+                          const n = Math.min(perScan, left(i));
+                          setScanned((sc) => ({ ...sc, [i.product_id as number]: (sc[i.product_id as number] ?? 0) + n }));
+                          setManualPids((m) => ({ ...m, [i.product_id as number]: true }));
+                          setPerScan(1);
+                        }}
+                      >
+                        Barcode damaged: pick manually (+{Math.min(perScan, left(i))})
+                      </button>
+                    </div>
+                  )}
                   {canFlag && (
                     <div className="mt-2 pl-[68px]">
                       {shortFor === i.product_id ? (

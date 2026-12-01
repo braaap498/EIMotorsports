@@ -12,6 +12,7 @@ import ReceivePo from "../../../components/admin/inventory/ReceivePo";
 import OrderQueue from "../../../components/admin/inventory/OrderQueue";
 import WarehousePanel from "../../../components/admin/inventory/WarehousePanel";
 import InsideSalesComingSoon from "../../../components/admin/inventory/InsideSalesComingSoon";
+import AlternativesSetup from "../../../components/admin/inventory/AlternativesSetup";
 
 const ANY = ["inventory.receive", "inventory.ship", "inventory.barcodes", "inventory.adjust"];
 const TABS = [
@@ -20,6 +21,7 @@ const TABS = [
   { key: "stock", label: "Stock", perms: ANY },
   { key: "warehouses", label: "Warehouses", perms: ANY },
   { key: "barcodes", label: "Barcodes & labels", perms: ["inventory.barcodes"] },
+  { key: "alternatives", label: "Alternatives", perms: ["inventory.adjust"] },
   { key: "history", label: "History", perms: ANY },
 ];
 
@@ -162,6 +164,12 @@ export default function InventoryPage() {
       {can("inventory.barcodes") && (
         <div className={tab === "barcodes" ? "" : "hidden"}>
           <BarcodePanel canEdit active={tab === "barcodes"} />
+        </div>
+      )}
+
+      {can("inventory.adjust") && (
+        <div className={tab === "alternatives" ? "" : "hidden"}>
+          <AlternativesSetup />
         </div>
       )}
 

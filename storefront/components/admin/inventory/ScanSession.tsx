@@ -1,13 +1,17 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, errMsg } from "../../../lib/adminApi";
 import { Notice, btnCls, btn2Cls, inputCls, Field } from "../ui";
 import { useAccess } from "../AdminAccess";
 import ScanBox from "./ScanBox";
 import UnknownCode from "./UnknownCode";
 import EbayDropShip from "./EbayDropShip";
-import { beep, lookupCode, newId, useLines } from "./shared";
+import { beep, lookupCode, newId, useLines, type Prod } from "./shared";
+import ProductPicker, { type PickRow } from "./ProductPicker";
+import KitPieceList, { kitDone, kitHasManual, kitSubs, loadKitParts, scanIntoKit, type KitParts, type KitProg } from "./KitPieces";
+
+type ShipItem = { product_id: number; sku: string; title: string; units: number; is_kit: boolean };
 
 type Flash = { kind: "success" | "error" | "info"; text: string };
 
@@ -31,7 +35,17 @@ export default function ScanSession({
   const { can } = useAccess();
   const receive = mode === "receive";
   const scanRef = useRef<HTMLInputElement>(null);
-  const { lines, add, setQty, remove, clear, units } = useLines();
+  const { lines, add, setQty, remove, clear, units: lineUnits } = useLines();
+  // eBay / Amazon orders: the order's kits are picked piece by piece. A kit counts as picked only when every piece is scanned,
+  // entered manually (damaged barcode) or replaced by an approved alternative.
+  const [shipItems, setShipItems] = useState<ShipItem[]>([]);
+  const [kitParts, setKitParts] = useState<KitParts>({});
+  const [kitProg, setKitProg] = useState<Record<number, KitProg>>({});
+  const [manualPids, setManualPids] = useState<Record<number, boolean>>({});
+  const [manualOpen, setManualOpen] = useState(false);
+  const kitItems = shipItems.filter((i) => (kitParts[i.product_id]?.length ?? 0) > 0);
+  const doneKits = kitItems.filter((i) => kitDone(kitParts[i.product_id], i.units, kitProg[i.product_id] ?? {}));
+  const units = lineUnits + doneKits.reduce((n, i) => n + i.units, 0);
   const [batchId, setBatchId] = useState(newId);
   const [perScan, setPerScan] = useState(1);
   const [keepQty, setKeepQty] = useState(false);
@@ -47,6 +61,61 @@ export default function ScanSession({
     if (active) scanRef.current?.focus();
   }, [active]);
 
+  const loadShipLines = useCallback(async (ref: string) => {
+    if (!ref.trim()) {
+      setShipItems([]);
+      setKitParts({});
+      return;
+    }
+    try {
+      const r = await api<{ items: ShipItem[] }>(`/inventory/ship-lines?reference=${encodeURIComponent(ref.trim())}`);
+      setShipItems(r.items);
+      const kits = r.items.filter((i) => i.is_kit);
+      const rows = await Promise.all(kits.map((i) => loadKitParts(i.product_id).then((parts) => [i.product_id, parts] as const).catch(() => [i.product_id, []] as const)));
+      setKitParts(Object.fromEntries(rows.filter(([, parts]) => parts.length > 0)));
+    } catch {
+      setShipItems([]); // an order number we don't know: plain scanning, as before
+      setKitParts({});
+    }
+  }, []);
+  useEffect(() => {
+    if (receive) return;
+    setKitProg({}); // a different order number: the kit progress belongs to the old one
+    const t = setTimeout(() => void loadShipLines(reference), 400);
+    return () => clearTimeout(t);
+  }, [receive, reference, loadShipLines]);
+
+  /** A part scanned (or picked by hand): a plain line, or a piece of a kit on this order. Returns false if it was refused. */
+  function place(product: Prod, barcodeId: number | null, manual: boolean): boolean {
+    const item = shipItems.find((i) => i.product_id === product.id);
+    if (item && kitParts[item.product_id]?.length) {
+      beep(false);
+      setFlash({ kind: "error", text: `${item.sku} is a kit. Scan each of its pieces (or use Pick manually / Select alternative on a piece).` });
+      return false;
+    }
+    if (!item) {
+      const hit = scanIntoKit(kitItems.map((i) => ({ kitId: i.product_id, units: i.units })), kitParts, kitProg, product.id, perScan);
+      if (hit && "error" in hit) {
+        beep(false);
+        setFlash({ kind: "error", text: hit.error });
+        return false;
+      }
+      if (hit) {
+        setKitProg(hit.prog);
+        beep(true);
+        setFlash({ kind: "success", text: hit.text });
+        if (!keepQty) setPerScan(1);
+        return true;
+      }
+    }
+    add(product, perScan, barcodeId);
+    if (manual) setManualPids((m) => ({ ...m, [product.id]: true }));
+    beep(true);
+    setFlash({ kind: "success", text: `+${perScan}  ${product.sku} — ${product.title}${manual ? " (manual)" : ""}` });
+    if (!keepQty) setPerScan(1);
+    return true;
+  }
+
   async function handleScan(code: string) {
     setFlash(null);
     setConfirming(false);
@@ -58,10 +127,7 @@ export default function ScanSession({
         return;
       }
       setUnknown(null);
-      add(r.product, perScan, r.barcode?.id ?? null);
-      beep(true);
-      setFlash({ kind: "success", text: `+${perScan}  ${r.product.sku} — ${r.product.title}` });
-      if (!keepQty) setPerScan(1);
+      place(r.product, r.barcode?.id ?? null, false);
     } catch (e) {
       beep(false);
       setFlash({ kind: "error", text: errMsg(e) });
@@ -83,7 +149,13 @@ export default function ScanSession({
           reference: reference.trim() || null,
           note: note.trim() || null,
           ...(receive ? {} : { order_number: null }),
-          lines: lines.map((l) => ({ product_id: l.product.id, quantity: l.qty, barcode_id: l.barcodeId })),
+          lines: [
+            ...lines.map((l) => ({ product_id: l.product.id, quantity: l.qty, barcode_id: l.barcodeId, manual: !!manualPids[l.product.id] })),
+            ...doneKits.map((i) => {
+              const prog = kitProg[i.product_id] ?? {};
+              return { product_id: i.product_id, quantity: i.units, manual: kitHasManual(kitParts[i.product_id], prog), substitutions: kitSubs(kitParts[i.product_id], prog) };
+            }),
+          ],
         },
       });
       setFlash({
@@ -93,6 +165,9 @@ export default function ScanSession({
           : `Recorded ${units} unit${units === 1 ? "" : "s"} shipped on ${reference.trim()}.`,
       });
       clear();
+      setKitProg({});
+      setManualPids({});
+      void loadShipLines(reference);
       setReference(initialReference);
       setNote("");
       setBatchId(newId());
@@ -102,6 +177,9 @@ export default function ScanSession({
         // The first try got through but the answer was lost; don't leave a stale list on screen.
         setFlash({ kind: "success", text: "That batch was already saved the first time. Nothing was added twice." });
         clear();
+        setKitProg({});
+        setManualPids({});
+        void loadShipLines(reference);
         setBatchId(newId());
         onCommitted?.();
       } else {
@@ -143,6 +221,37 @@ export default function ScanSession({
       </div>
 
       {!receive && can("inventory.purchase") && <EbayDropShip initialOrder={reference} />}
+
+      {!receive && (
+        <div className="space-y-2">
+          {kitItems.map((i) => (
+            <KitPieceList
+              key={i.product_id}
+              kitId={i.product_id}
+              kitSku={i.sku}
+              kitTitle={i.title}
+              units={i.units}
+              parts={kitParts[i.product_id]}
+              prog={kitProg[i.product_id] ?? {}}
+              onChange={(next) => setKitProg((k) => ({ ...k, [i.product_id]: next }))}
+            />
+          ))}
+          <div>
+            <button type="button" className="text-sm font-medium underline" onClick={() => setManualOpen((o) => !o)}>
+              Barcode damaged: pick a part manually
+            </button>
+            {manualOpen && (
+              <div className="mt-2 rounded border border-gray-200 p-2">
+                <ProductPicker
+                  onPick={(p: PickRow) => {
+                    if (place({ id: p.id, sku: p.sku, title: p.title, quantity_on_hand: p.quantity_on_hand, bin_location: p.bin_location, thumb: p.thumb }, null, true)) setManualOpen(false);
+                  }}
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {flash && <Notice kind={flash.kind}>{flash.text}</Notice>}
       {unknown && (
@@ -243,7 +352,7 @@ export default function ScanSession({
         {!confirming ? (
           <button
             className={btnCls}
-            disabled={lines.length === 0 || badQty || needsRef || busy}
+            disabled={(lines.length === 0 && doneKits.length === 0) || badQty || needsRef || busy}
             onClick={() => setConfirming(true)}
           >
             {receive
@@ -265,11 +374,13 @@ export default function ScanSession({
             </button>
           </>
         )}
-        {lines.length > 0 && !confirming && (
+        {(lines.length > 0 || Object.keys(kitProg).length > 0) && !confirming && (
           <button
             className="text-sm underline"
             onClick={() => {
               clear();
+              setKitProg({});
+              setManualPids({});
               setFlash({ kind: "info", text: "Cleared. Nothing was saved." });
               focus();
             }}
@@ -277,7 +388,7 @@ export default function ScanSession({
             Clear everything
           </button>
         )}
-        {needsRef && lines.length > 0 && <span className="text-sm text-amber-700">Enter the order number to commit.</span>}
+        {needsRef && (lines.length > 0 || doneKits.length > 0) && <span className="text-sm text-amber-700">Enter the order number to commit.</span>}
         {badQty && <span className="text-sm text-amber-700">Every quantity must be 1 or more.</span>}
       </div>
     </div>
