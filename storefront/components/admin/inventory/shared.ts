@@ -9,6 +9,7 @@ export type Prod = {
   title: string;
   quantity_on_hand: number;
   bin_location: string | null;
+  custom_label?: string | null;
   thumb?: string | null;
 };
 export type BarcodeRef = { id: number; code: string; kind: string };

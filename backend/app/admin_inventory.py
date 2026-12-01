@@ -103,7 +103,7 @@ def _clean_code(raw: str) -> str:
 
 def _product_row(db: Session, product_id: int):
     row = db.execute(
-        text("select id, sku_display as sku, title, quantity_on_hand, bin_location from products where id = :id"),
+        text("select id, sku_display as sku, title, quantity_on_hand, bin_location, custom_label_sku from products where id = :id"),
         {"id": product_id},
     ).first()
     if not row:
@@ -131,6 +131,7 @@ def _prod(db: Session, row) -> dict:
         "title": row.title,
         "quantity_on_hand": row.quantity_on_hand or 0,
         "bin_location": row.bin_location,
+        "custom_label": row.custom_label_sku,
         "thumb": _thumb(db, row.id),
     }
 

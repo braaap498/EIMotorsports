@@ -278,6 +278,7 @@ export default function BarcodePanel({ canEdit, active }: { canEdit: boolean; ac
                 <div className="text-gray-500">
                   {data.product.sku} · on hand {data.product.quantity_on_hand}
                 </div>
+                {data.product.custom_label && <div className="break-all text-gray-500">{data.product.custom_label}</div>}
               </div>
             </div>
             <div className="flex flex-wrap gap-2">
