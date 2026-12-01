@@ -177,7 +177,8 @@ export default function EbayOrdersToShip({
                   <div className="space-y-1.5">
                     <OrderShipControls o={l} onPatch={(p) => patchOrder(l.order_pk, p)} onError={setMsg} />
                     <LineStockButtons lineId={l.id} state={l.state} onDone={() => void load()} onError={setMsg} />
-                    {l.shipped_at_ebay && <Badge tone="green">Shipped, waiting to be picked</Badge>}
+                    {l.state === "picked" && !l.shipped_at_ebay && <Badge tone="amber">Picked. Enter tracking and Mark shipped to finish</Badge>}
+                    {l.shipped_at_ebay && l.state !== "picked" && <Badge tone="green">Shipped, waiting to be picked</Badge>}
                   </div>
                 </td>
               </tr>
@@ -185,7 +186,7 @@ export default function EbayOrdersToShip({
             {lines.length === 0 && (
               <tr>
                 <td colSpan={6} className="px-3 py-6 text-center text-gray-500">
-                  {loading ? "Loading…" : "No eBay orders waiting. Everything set aside has been picked or released."}
+                  {loading ? "Loading…" : "No eBay orders waiting. Everything has been picked and shipped, or released."}
                 </td>
               </tr>
             )}

@@ -8,7 +8,7 @@ import ScanBox from "./ScanBox";
 import UnknownCode from "./UnknownCode";
 import EbayDropShip from "./EbayDropShip";
 import { beep, lookupCode, newId, useLines, type Prod } from "./shared";
-import ProductPicker, { type PickRow } from "./ProductPicker";
+import ManualPick from "./ManualPick";
 import KitPieceList, { kitDone, kitHasManual, kitSubs, loadKitParts, scanIntoKit, type KitParts, type KitProg } from "./KitPieces";
 
 type ShipItem = { product_id: number; sku: string; title: string; units: number; is_kit: boolean };
@@ -42,7 +42,6 @@ export default function ScanSession({
   const [kitParts, setKitParts] = useState<KitParts>({});
   const [kitProg, setKitProg] = useState<Record<number, KitProg>>({});
   const [manualPids, setManualPids] = useState<Record<number, boolean>>({});
-  const [manualOpen, setManualOpen] = useState(false);
   const kitItems = shipItems.filter((i) => (kitParts[i.product_id]?.length ?? 0) > 0);
   const doneKits = kitItems.filter((i) => kitDone(kitParts[i.product_id], i.units, kitProg[i.product_id] ?? {}));
   const units = lineUnits + doneKits.reduce((n, i) => n + i.units, 0);
@@ -94,7 +93,7 @@ export default function ScanSession({
       return false;
     }
     if (!item) {
-      const hit = scanIntoKit(kitItems.map((i) => ({ kitId: i.product_id, units: i.units })), kitParts, kitProg, product.id, perScan);
+      const hit = scanIntoKit(kitItems.map((i) => ({ kitId: i.product_id, units: i.units })), kitParts, kitProg, product.id, perScan, manual);
       if (hit && "error" in hit) {
         beep(false);
         setFlash({ kind: "error", text: hit.error });
@@ -162,7 +161,7 @@ export default function ScanSession({
         kind: "success",
         text: receive
           ? `Received ${units} unit${units === 1 ? "" : "s"}. Stock counts are updated.`
-          : `Recorded ${units} unit${units === 1 ? "" : "s"} shipped on ${reference.trim()}.`,
+          : `Committed ${units} unit${units === 1 ? "" : "s"} for ${reference.trim()}. NOT FINISHED: enter the tracking number below and press Mark shipped (or go back to cancel).`,
       });
       clear();
       setKitProg({});
@@ -236,20 +235,13 @@ export default function ScanSession({
               onChange={(next) => setKitProg((k) => ({ ...k, [i.product_id]: next }))}
             />
           ))}
-          <div>
-            <button type="button" className="text-sm font-medium underline" onClick={() => setManualOpen((o) => !o)}>
-              Barcode damaged: pick a part manually
-            </button>
-            {manualOpen && (
-              <div className="mt-2 rounded border border-gray-200 p-2">
-                <ProductPicker
-                  onPick={(p: PickRow) => {
-                    if (place({ id: p.id, sku: p.sku, title: p.title, quantity_on_hand: p.quantity_on_hand, bin_location: p.bin_location, thumb: p.thumb }, null, true)) setManualOpen(false);
-                  }}
-                />
-              </div>
-            )}
-          </div>
+          <ManualPick
+            qty={perScan}
+            onConfirm={(p) => {
+              place({ id: p.id, sku: p.sku, title: p.title, quantity_on_hand: p.quantity_on_hand, bin_location: p.bin_location, thumb: p.thumb }, null, true);
+              focus();
+            }}
+          />
         </div>
       )}
 

@@ -5,7 +5,8 @@ import { api, ApiError, errMsg } from "../../../lib/adminApi";
 import { useAccess } from "../AdminAccess";
 import { Badge, Notice, btnCls, btn2Cls, dangerCls, inputCls } from "../ui";
 import ScanBox from "./ScanBox";
-import { beep, lookupCode, newId } from "./shared";
+import { beep, lookupCode, newId, type Prod } from "./shared";
+import ManualPick from "./ManualPick";
 import KitPieceList, { kitDone, kitHasManual, kitSubs, loadKitParts, scanIntoKit, type KitParts, type KitProg } from "./KitPieces";
 
 type Item = {
@@ -211,7 +212,8 @@ export default function WebOrderShip({
     return o;
   }
 
-  async function handleScan(code: string) {
+  // manualProduct: the part was found by EI SKU / catalog SKU / manufacturer # / label (barcode bad or not set up); it is checked exactly like a scan
+  async function handleScan(code: string, manualProduct?: Prod) {
     setFlash(null);
     setConfirming(false);
     if (!order) {
@@ -225,7 +227,7 @@ export default function WebOrderShip({
       return;
     }
     try {
-      const r = await lookupCode(code);
+      const r: { found: boolean; product?: Prod } = manualProduct ? { found: true, product: manualProduct } : await lookupCode(code);
       if (!r.found || !r.product) {
         beep(false);
         setFlash({ kind: "error", text: `Barcode ${code} isn’t linked to any part. Link it on the Barcodes tab first.` });
@@ -240,7 +242,7 @@ export default function WebOrderShip({
       if (!item || left(item) === 0) {
         // not a plain line that still needs this part: it may be a piece of a kit on the order
         const kits = order.items.filter((i) => kitOf(i)).map((i) => ({ kitId: i.product_id as number, units: toPick(i) }));
-        const hit = scanIntoKit(kits, kitParts, kitProg, r.product.id, perScan);
+        const hit = scanIntoKit(kits, kitParts, kitProg, r.product.id, perScan, !!manualProduct);
         if (hit && "error" in hit) {
           beep(false);
           setFlash({ kind: "error", text: hit.error });
@@ -273,6 +275,7 @@ export default function WebOrderShip({
         return;
       }
       setScanned((s) => ({ ...s, [item.product_id as number]: (s[item.product_id as number] ?? 0) + perScan }));
+      if (manualProduct) setManualPids((m) => ({ ...m, [item.product_id as number]: true }));
       setPerScan(1);
       beep(true);
       setFlash({ kind: "success", text: `+${perScan}  ${item.sku} — ${item.title}` });
@@ -546,6 +549,8 @@ export default function WebOrderShip({
         )}
       </div>
 
+      {order && stage === "pick" && <ManualPick qty={perScan} onConfirm={(p) => void handleScan(p.sku, p)} />}
+
       {flash && <Notice kind={flash.kind}>{flash.text}</Notice>}
 
       {!order && embedded ? (
@@ -710,22 +715,6 @@ export default function WebOrderShip({
                         prog={kitProg[i.product_id] ?? {}}
                         onChange={(next) => setKitProg((k) => ({ ...k, [i.product_id as number]: next }))}
                       />
-                    </div>
-                  )}
-                  {stage === "pick" && i.product_id != null && !done && !kitOf(i) && (
-                    <div className="mt-2 pl-[68px]">
-                      <button
-                        type="button"
-                        className="text-xs font-medium underline"
-                        onClick={() => {
-                          const n = Math.min(perScan, left(i));
-                          setScanned((sc) => ({ ...sc, [i.product_id as number]: (sc[i.product_id as number] ?? 0) + n }));
-                          setManualPids((m) => ({ ...m, [i.product_id as number]: true }));
-                          setPerScan(1);
-                        }}
-                      >
-                        Barcode damaged: pick manually (+{Math.min(perScan, left(i))})
-                      </button>
                     </div>
                   )}
                   {canFlag && (

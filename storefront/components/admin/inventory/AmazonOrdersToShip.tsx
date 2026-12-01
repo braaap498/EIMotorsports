@@ -109,8 +109,8 @@ export default function AmazonOrdersToShip({
                 </td>
                 <td className="px-3 py-2">
                   <div className="flex gap-1.5">
-                    <button type="button" className={`${btn2Cls} !px-2 !py-1 !text-xs`} onClick={() => void post(`${BASE}/lines/${l.id}/pick`)}>Mark picked</button>
-                    <button type="button" className={`${btn2Cls} !px-2 !py-1 !text-xs`} onClick={() => { if (window.confirm("Release this line? Its parts stop being set aside (the shelf count does not change).")) void post(`${BASE}/lines/${l.id}/release`); }}>Release</button>
+                    {l.state === "picked" && <Badge tone="amber">Picked. Enter tracking and Mark shipped to finish</Badge>}
+                    {l.state === "reserved" && <button type="button" className={`${btn2Cls} !px-2 !py-1 !text-xs`} onClick={() => { if (window.confirm("Release this line? Its parts stop being set aside (the shelf count does not change).")) void post(`${BASE}/lines/${l.id}/release`); }}>Release</button>}
                   </div>
                 </td>
                 <td className="px-3 py-2">
@@ -128,7 +128,7 @@ export default function AmazonOrdersToShip({
                 </td>
               </tr>
             ))}
-            {lines.length === 0 && <tr><td colSpan={6} className="px-3 py-6 text-center text-gray-500">{loading ? "Loading…" : "No Amazon orders waiting. Everything set aside has been picked or released."}</td></tr>}
+            {lines.length === 0 && <tr><td colSpan={6} className="px-3 py-6 text-center text-gray-500">{loading ? "Loading…" : "No Amazon orders waiting. Everything has been picked and shipped, or released."}</td></tr>}
           </tbody>
         </table>
       </div>

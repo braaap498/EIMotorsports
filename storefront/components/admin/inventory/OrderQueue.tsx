@@ -70,6 +70,8 @@ export default function OrderQueue({ active }: { active: boolean }) {
   const [takenBy, setTakenBy] = useState<string | null>(null); // someone took the open order over
   const [me, setMe] = useState<string | null>(null); // my name as the others see it on the list
   const [reloadKey, setReloadKey] = useState(0);
+  // set after a pick is committed on an eBay / Amazon order: the order is NOT finished until its tracking is entered and it is marked shipped
+  const [needsShip, setNeedsShip] = useState(false);
   const [deciding, setDeciding] = useState<string | null>(null);
   const { isAdmin } = useAccess();
   // eBay order numbers ticked for a bulk Mark picked / Release. Admins only; website orders are picked by scanning, so they have no tick box.
@@ -260,6 +262,7 @@ export default function OrderQueue({ active }: { active: boolean }) {
     if (!o) return;
     openRef.current = null;
     setOpen(null);
+    setNeedsShip(false);
     setTakenBy(null);
     void api("/inventory/claims/release", { method: "POST", body: { channel: o.channel, order_ref: o.order_ref } }).catch(() => {});
     setTimeout(() => scanRef.current?.focus(), 0);
@@ -309,6 +312,12 @@ export default function OrderQueue({ active }: { active: boolean }) {
             {takenBy} has taken this order over. Check with them before you commit anything, so you don’t both pick it.
           </Notice>
         )}
+        {needsShip && open.channel !== "Website" && (
+          <Notice kind="info">
+            <strong>Pick committed. This order is not finished.</strong> Enter the tracking number and press <strong>Mark shipped</strong> in the table
+            below. It stays in the queue until you do. To abandon it instead, press Back to all orders.
+          </Notice>
+        )}
         {open.channel === "Website" ? (
           <WebOrderShip active={active} embedded openNumber={open.order_ref} onClosed={closeOrder} />
         ) : (
@@ -317,7 +326,10 @@ export default function OrderQueue({ active }: { active: boolean }) {
               mode="ship-other"
               active={active}
               initialReference={open.order_ref}
-              onCommitted={() => setReloadKey((k) => k + 1)}
+              onCommitted={() => {
+                setReloadKey((k) => k + 1);
+                setNeedsShip(true);
+              }}
             />
             {open.channel === "Amazon" ? (
               <AmazonOrdersToShip active={active} embedded initialQ={open.order_ref} reloadKey={reloadKey} onEmpty={closeOrder} />

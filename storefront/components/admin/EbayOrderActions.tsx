@@ -9,7 +9,7 @@ import { Field, Modal, btnCls, btn2Cls, inputCls } from "./ui";
 
      OrderShipControls  - tracking (shown, or "Check eBay" to fetch it), Open eBay label, Mark shipped (turns green).
                           After Open eBay label is clicked, coming back to this tab checks eBay for the tracking number by itself.
-     LineStockButtons   - Mark picked / Release for a line whose parts are set aside
+     LineStockButtons   - Release for a line whose parts are set aside (picking is done by scanning on the Ship screen, never by a button)
 
    Tracking and shipping belong to the ORDER (every line of an order shows the same state); picking and
    releasing belong to the LINE. */
@@ -478,11 +478,8 @@ export function LineStockButtons({
 }) {
   if (state !== "reserved") return null;
 
-  async function act(what: "pick" | "release") {
-    const q =
-      what === "pick"
-        ? "Remove these parts from the shelf count now? Use this only if the part has already left and was never scanned out."
-        : "Release the hold on these parts? They become available again and the shelf count stays the same. Use this only if the part is still on the shelf.";
+  async function act(what: "release") {
+    const q = "Release the hold on these parts? They become available again and the shelf count stays the same. Use this only if the part is still on the shelf.";
     if (!window.confirm(q)) return;
     try {
       await api(`${BASE}/lines/${lineId}/${what}`, { method: "POST" });
@@ -494,9 +491,6 @@ export function LineStockButtons({
 
   return (
     <div className="flex flex-wrap gap-1.5">
-      <button type="button" className={`${btn2Cls} !px-2 !py-1 !text-xs`} onClick={() => void act("pick")}>
-        Mark picked
-      </button>
       <button type="button" className={`${btn2Cls} !px-2 !py-1 !text-xs`} onClick={() => void act("release")}>
         Release
       </button>
