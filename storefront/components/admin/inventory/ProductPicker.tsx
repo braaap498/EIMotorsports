@@ -16,10 +16,11 @@ export type PickRow = {
   thumb?: string | null;
 };
 
-type SortKey = "sku" | "title" | "bin" | "qty" | "barcodes";
+type SortKey = "sku" | "label" | "title" | "bin" | "qty" | "barcodes";
 // Column heading -> the field the server sorts by (same click-to-sort behaviour as the Products list).
 const COLUMNS: { key: SortKey; label: string }[] = [
   { key: "sku", label: "SKU" },
+  { key: "label", label: "Custom label" },
   { key: "title", label: "Part" },
   { key: "bin", label: "Bin/Shelf" },
   { key: "qty", label: "On hand" },
@@ -177,6 +178,7 @@ export default function ProductPicker({
               {rows.map((r) => (
                 <tr key={r.id} className="cursor-pointer hover:bg-gray-50" onClick={() => onPick(r)}>
                   <td className="whitespace-nowrap px-3 py-2 text-gray-600">{r.sku}</td>
+                  <td className="break-all px-3 py-2 text-gray-600">{r.custom_label || "—"}</td>
                   <td className="px-3 py-2 font-medium">
                     <div className="flex items-center gap-2">
                       {r.thumb ? (

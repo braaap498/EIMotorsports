@@ -259,7 +259,7 @@ def search_products(
     limit: int = Query(25, le=50),
     offset: int = Query(0, ge=0),
     exact: bool = Query(False, description="the whole text must equal a title, SKU, part number, distributor SKU, bin or barcode"),
-    sort: str = Query("title", description="sku | title | bin | qty | barcodes"),
+    sort: str = Query("title", description="sku | label | title | bin | qty | barcodes"),
     dir: str = Query("asc", description="asc | desc"),
     db: Session = Depends(get_db),
 ):
@@ -300,6 +300,7 @@ def search_products(
     ).scalar() or 0
     sorts = {
         "sku": "p.sku_display",
+        "label": "lower(coalesce(p.custom_label_sku, ''))",
         "title": "lower(p.title)",
         "bin": "lower(coalesce(p.bin_location, ''))",
         "qty": "p.quantity_on_hand",
