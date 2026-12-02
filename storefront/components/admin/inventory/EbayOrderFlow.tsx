@@ -231,7 +231,7 @@ export default function EbayOrderFlow({
               </div>
             </Notice>
           )}
-          <ScanSession mode="ship-other" strict active={active} initialReference={orderRef} onCommitted={() => void load()} />
+          <ScanSession mode="ship-other" active={active} initialReference={orderRef} onCommitted={() => void load()} />
 
           {/* Release is not a normal way to finish an order: small, on the right, behind a click. */}
           <div className="flex justify-end">
