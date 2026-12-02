@@ -9,9 +9,10 @@ import UnknownCode from "./UnknownCode";
 import EbayDropShip from "./EbayDropShip";
 import { beep, lookupCode, newId, useLines, type Prod } from "./shared";
 import ManualPick from "./ManualPick";
+import { ProductThumb } from "../EbayOrderActions";
 import KitPieceList, { kitDone, kitHasManual, kitSubs, loadKitParts, scanIntoKit, type KitParts, type KitProg } from "./KitPieces";
 
-type ShipItem = { product_id: number; sku: string; title: string; units: number; is_kit: boolean };
+type ShipItem = { product_id: number; sku: string; title: string; units: number; is_kit: boolean; thumb?: string | null; bin_location?: string | null };
 
 type Flash = { kind: "success" | "error" | "info"; text: string };
 
@@ -25,12 +26,16 @@ export default function ScanSession({
   active,
   initialReference = "",
   onCommitted,
+  strict = false,
 }: {
   mode: "receive" | "ship-other";
   active: boolean;
   /** The order number to start with (opened from the combined order queue). */
   initialReference?: string;
   onCommitted?: () => void;
+  /** eBay open-order screen: shows the order's parts with pictures, accepts only parts that are on the order, and keeps
+      Commit locked until every part is scanned (or entered by hand) in full. The order number cannot be changed. */
+  strict?: boolean;
 }) {
   const { can } = useAccess();
   const receive = mode === "receive";
@@ -107,6 +112,24 @@ export default function ScanSession({
         return true;
       }
     }
+    if (strict && !receive) {
+      if (shipItems.length === 0) {
+        beep(false);
+        setFlash({ kind: "error", text: "This order's parts are not loaded, so nothing can be added yet. Press Reload order." });
+        return false;
+      }
+      if (!item) {
+        beep(false);
+        setFlash({ kind: "error", text: `${product.sku} is not on this order. Put it back.` });
+        return false;
+      }
+      const have = lines.find((l) => l.product.id === product.id)?.qty ?? 0;
+      if (have + perScan > item.units) {
+        beep(false);
+        setFlash({ kind: "error", text: `This order needs only ${item.units} of ${item.sku}, and ${have} ${have === 1 ? "is" : "are"} already scanned.` });
+        return false;
+      }
+    }
     add(product, perScan, barcodeId);
     if (manual) setManualPids((m) => ({ ...m, [product.id]: true }));
     beep(true);
@@ -137,6 +160,16 @@ export default function ScanSession({
   const badQty = lines.some((l) => !Number.isInteger(l.qty) || l.qty < 1);
   const needsRef = !receive && !reference.trim();
 
+  // Strict (eBay open order): the order is complete only when every part is scanned in full and nothing else was added.
+  const qtyOf = (pid: number) => lines.find((l) => l.product.id === pid)?.qty ?? 0;
+  const isKitItem = (i: ShipItem) => (kitParts[i.product_id]?.length ?? 0) > 0;
+  const itemDone = (i: ShipItem) =>
+    isKitItem(i) ? kitDone(kitParts[i.product_id], i.units, kitProg[i.product_id] ?? {}) : qtyOf(i.product_id) === i.units;
+  const doneCount = shipItems.filter(itemDone).length;
+  const offOrder = lines.some((l) => !shipItems.some((i) => i.product_id === l.product.id));
+  const orderComplete = shipItems.length > 0 && doneCount === shipItems.length && !offOrder;
+  const blocked = strict && !receive && !orderComplete;
+
   async function commit() {
     setBusy(true);
     setFlash(null);
@@ -161,7 +194,9 @@ export default function ScanSession({
         kind: "success",
         text: receive
           ? `Received ${units} unit${units === 1 ? "" : "s"}. Stock counts are updated.`
-          : `Committed ${units} unit${units === 1 ? "" : "s"} for ${reference.trim()}. NOT FINISHED: enter the tracking number below and press Mark shipped (or go back to cancel).`,
+          : strict
+            ? `Parts committed for ${reference.trim()}. Next: open the eBay label.`
+            : `Committed ${units} unit${units === 1 ? "" : "s"} for ${reference.trim()}. NOT FINISHED: enter the tracking number below and press Mark shipped (or go back to cancel).`,
       });
       clear();
       setKitProg({});
@@ -196,7 +231,9 @@ export default function ScanSession({
       <p className="text-sm text-gray-600">
         {receive
           ? "Scan the shelf label or the box label of each part that arrived. Scan the same part again to add one more, or type a quantity in the box on the right before you scan. Nothing changes in stock until you press Commit."
-          : "For an eBay (or other non-website) sale: scan each part you pack. This records what left the shelf. It does not subtract stock again, because the sale already did."}
+          : strict
+            ? "Scan each part on this order, or enter it by hand if the barcode will not scan. When every part is checked off, press Commit. The eBay label comes next."
+            : "For an eBay (or other non-website) sale: scan each part you pack. This records what left the shelf. It does not subtract stock again, because the sale already did."}
       </p>
 
       <div className="grid items-start gap-3 md:grid-cols-[1fr_auto]">
@@ -220,6 +257,51 @@ export default function ScanSession({
       </div>
 
       {!receive && can("inventory.purchase") && <EbayDropShip initialOrder={reference} />}
+
+      {strict && !receive && (
+        <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
+          <div className="flex items-center justify-between border-b border-gray-100 bg-gray-50 px-3 py-2 text-xs font-semibold uppercase text-gray-500">
+            <span>Parts on this order</span>
+            <span>
+              {doneCount} of {shipItems.length} done
+            </span>
+          </div>
+          {shipItems.length === 0 ? (
+            <div className="flex flex-wrap items-center gap-3 px-3 py-4 text-sm text-gray-600">
+              <span>No parts to pick were found on this order. If you just committed, the next step appears in a moment.</span>
+              <button type="button" className={btn2Cls} onClick={() => void loadShipLines(reference)}>
+                Reload order
+              </button>
+            </div>
+          ) : (
+            <table className="w-full text-left text-sm">
+              <tbody className="divide-y divide-gray-100">
+                {shipItems.map((i) => {
+                  const done = itemDone(i);
+                  return (
+                    <tr key={i.product_id} className={done ? "bg-green-50" : ""}>
+                      <td className="w-20 px-3 py-2">
+                        <ProductThumb src={i.thumb ?? null} />
+                      </td>
+                      <td className="px-3 py-2">
+                        <div className="font-medium">{i.title}</div>
+                        <div className="text-xs text-gray-500">{i.sku}</div>
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2 text-xs text-gray-500">
+                        Bin <span className="text-base font-semibold text-gray-900">{i.bin_location ?? "—"}</span>
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2 text-right font-semibold">
+                        {isKitItem(i) ? (done ? "All pieces done" : `Kit × ${i.units}: scan its pieces below`) : `${qtyOf(i.product_id)} of ${i.units}`}
+                      </td>
+                      <td className="w-10 px-3 py-2 text-lg text-green-700">{done ? "✓" : ""}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
 
       {!receive && (
         <div className="space-y-2">
@@ -251,6 +333,13 @@ export default function ScanSession({
           code={unknown}
           canLink={can("inventory.barcodes")}
           onLinked={(p, b) => {
+            if (strict && !receive) {
+              // the barcode is linked now; the part still has to be on this order
+              place(p, b.id, false);
+              setUnknown(null);
+              focus();
+              return;
+            }
             add(p, perScan, b.id);
             beep(true);
             setUnknown(null);
@@ -267,7 +356,7 @@ export default function ScanSession({
 
       <div className="grid gap-3 md:grid-cols-2">
         <Field label={receive ? "Packing slip / PO number (optional)" : "eBay order number (required)"}>
-          <input className={inputCls} value={reference} onChange={(e) => setReference(e.target.value)} maxLength={100} />
+          <input className={inputCls} value={reference} onChange={(e) => setReference(e.target.value)} maxLength={100} disabled={strict && !receive} />
         </Field>
         <Field label="Note (optional)">
           <input className={inputCls} value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} />
@@ -344,19 +433,23 @@ export default function ScanSession({
         {!confirming ? (
           <button
             className={btnCls}
-            disabled={(lines.length === 0 && doneKits.length === 0) || badQty || needsRef || busy}
+            disabled={(lines.length === 0 && doneKits.length === 0) || badQty || needsRef || blocked || busy}
             onClick={() => setConfirming(true)}
           >
             {receive
               ? `Commit: receive ${units} unit${units === 1 ? "" : "s"}`
-              : `Commit: ${units} unit${units === 1 ? "" : "s"} shipped`}
+              : strict
+                ? `Commit parts: ${units} unit${units === 1 ? "" : "s"}`
+                : `Commit: ${units} unit${units === 1 ? "" : "s"} shipped`}
           </button>
         ) : (
           <>
             <span className="text-sm font-medium">
               {receive
                 ? `Add ${units} unit${units === 1 ? "" : "s"} across ${lines.length} part${lines.length === 1 ? "" : "s"} to stock?`
-                : `Record ${units} unit${units === 1 ? "" : "s"} shipped on ${reference.trim()}?`}
+                : strict
+                  ? `Commit ${units} unit${units === 1 ? "" : "s"} picked for ${reference.trim()}? The eBay label comes next.`
+                  : `Record ${units} unit${units === 1 ? "" : "s"} shipped on ${reference.trim()}?`}
             </span>
             <button className={btnCls} disabled={busy} onClick={commit}>
               {busy ? "Saving…" : "Yes, commit"}
@@ -382,6 +475,13 @@ export default function ScanSession({
         )}
         {needsRef && (lines.length > 0 || doneKits.length > 0) && <span className="text-sm text-amber-700">Enter the order number to commit.</span>}
         {badQty && <span className="text-sm text-amber-700">Every quantity must be 1 or more.</span>}
+        {blocked && shipItems.length > 0 && (
+          <span className="text-sm text-amber-700">
+            {offOrder
+              ? "A part that is not on this order was added. Remove it to continue."
+              : `${doneCount} of ${shipItems.length} parts done. Scan or enter the rest to commit.`}
+          </span>
+        )}
       </div>
     </div>
   );

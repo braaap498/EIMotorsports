@@ -152,8 +152,6 @@ export default function EbayOrderFlow({
 
   const toPick = lines.filter((l) => l.state === "reserved" && !l.cancelled);
   const picked = lines.filter((l) => l.state === "picked" && !l.cancelled);
-  // items on the order that are not linked to a product: they cannot be scanned, so they would silently block the order
-  const unlinked = toPick.filter((l) => !l.product_id);
   const order = lines[0];
   const phase: EbayPhase = !loaded ? "loading" : shippedDone ? "done" : toPick.length > 0 ? "pick" : picked.length > 0 ? "label" : "gone";
 
@@ -211,31 +209,11 @@ export default function EbayOrderFlow({
               eBay already shows this order as shipped. Scan and commit the parts anyway so the shelf count is right.
             </Notice>
           )}
-          {unlinked.length > 0 && (
-            <Notice kind="error">
-              <strong>
-                {unlinked.length === 1 ? "This item is not linked to a product" : `${unlinked.length} items are not linked to a product`}, so{" "}
-                {unlinked.length === 1 ? "it cannot" : "they cannot"} be scanned and this order cannot be finished here:
-              </strong>
-              <ul className="mt-1 list-disc pl-5">
-                {unlinked.map((l) => (
-                  <li key={l.id}>
-                    {l.title ?? "(no title)"} × {l.units ?? l.quantity}
-                    {l.custom_label ? ` (${l.custom_label})` : ""}
-                  </li>
-                ))}
-              </ul>
-              <div className="mt-1">
-                Link {unlinked.length === 1 ? "it" : "them"} to a product, then reopen this order. If {unlinked.length === 1 ? "it does" : "they do"} not come
-                off our shelf, use Release below for {unlinked.length === 1 ? "that item" : "those items"}.
-              </div>
-            </Notice>
-          )}
-          <ScanSession mode="ship-other" active={active} initialReference={orderRef} onCommitted={() => void load()} />
+          <ScanSession mode="ship-other" strict active={active} initialReference={orderRef} onCommitted={() => void load()} />
 
           {/* Release is not a normal way to finish an order: small, on the right, behind a click. */}
           <div className="flex justify-end">
-            <details key={unlinked.length ? "open" : "closed"} open={unlinked.length > 0} className="max-w-md text-xs text-gray-600">
+            <details className="max-w-md text-xs text-gray-600">
               <summary className="cursor-pointer select-none text-right underline">Cannot pick this order?</summary>
               <div className="mt-2 space-y-2 rounded border border-gray-200 bg-gray-50 p-3">
                 <p>
