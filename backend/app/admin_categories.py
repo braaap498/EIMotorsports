@@ -7,6 +7,7 @@ Owner / admin only (no @needs marker, so require_route_access keeps employees ou
   GET    /category-manage        every category with its direct product count and number of sub-categories
   POST   /category-manage        add a category (name, optional parent_id, optional sort_order)
   PATCH  /category-manage/{id}   rename, move under another parent, change sort order (slug stays the same unless sent)
+  POST   /category-manage/{id}/merge   move everything in it (products, sub-categories, the part types listed under it) into another category, then delete it
   DELETE /category-manage/{id}   only when it has no products and no sub-categories
 
 Renaming keeps the slug so storefront links and the sitemap do not break. Products point at the category by id, so a
@@ -154,6 +155,48 @@ def edit_category(category_id: int, body: CategoryPatch, db: Session = Depends(g
     )
     db.commit()
     return {"ok": True}
+
+
+class MergeIn(BaseModel):
+    into_id: int
+
+
+@router.post("/{category_id}/merge")
+def merge_category(category_id: int, body: MergeIn, db: Session = Depends(get_db)):
+    """Empty a category into another one and delete it: its products change category, its sub-categories move under the other one, and the part
+    types listed under it are listed under the other one too. The deleted category's storefront address stops working."""
+    if body.into_id == category_id:
+        raise HTTPException(400, "Pick a different category to merge into.")
+    rows = {r.id: r for r in db.execute(text("select id, name from categories where id in (:a, :b) order by id for update"), {"a": category_id, "b": body.into_id}).all()}
+    src, dst = rows.get(category_id), rows.get(body.into_id)
+    if not src:
+        raise HTTPException(404, "Category not found")
+    if not dst:
+        raise HTTPException(400, "The category to merge into does not exist.")
+    # the target must not sit inside the category being removed
+    up = db.execute(
+        text(
+            "with recursive a as (select id, parent_id from categories where id = :p "
+            "union select c.id, c.parent_id from categories c join a on c.id = a.parent_id) select id from a"
+        ),
+        {"p": dst.id},
+    ).all()
+    if category_id in {r.id for r in up}:
+        raise HTTPException(400, "A category cannot be merged into one of its own sub-categories.")
+    # sub-categories that would collide with one already under the target
+    for k in db.execute(text("select id, name from categories where parent_id = :i"), {"i": category_id}).all():
+        if _name_taken(db, k.name, dst.id, k.id):
+            raise HTTPException(409, f'"{k.name}" already exists under "{dst.name}". Rename or merge that sub-category first.')
+    moved = db.execute(text("update products set category_id = :d, updated_at = now() where category_id = :s"), {"d": dst.id, "s": src.id}).rowcount
+    kids = db.execute(text("update categories set parent_id = :d where parent_id = :s"), {"d": dst.id, "s": src.id}).rowcount
+    db.execute(
+        text("insert into part_type_categories (part_type_id, category_id) select part_type_id, :d from part_type_categories where category_id = :s on conflict do nothing"),
+        {"d": dst.id, "s": src.id},
+    )
+    db.execute(text("delete from part_type_categories where category_id = :s"), {"s": src.id})
+    db.execute(text("delete from categories where id = :s"), {"s": src.id})
+    db.commit()
+    return {"ok": True, "products_moved": moved, "subcategories_moved": kids}
 
 
 @router.delete("/{category_id}")

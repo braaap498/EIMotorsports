@@ -13,6 +13,9 @@ The product keeps storing the type's NAME in products.part_type, so anything tha
   POST /part-types/{id}/link        list an existing type under another category
   GET  /part-types/manage           every type with its product count and linked categories (the Part types screen)
   PATCH /part-types/{id}            rename a type; products using the old name are moved to the new one
+  DELETE /part-types/{id}/link/{category_id}   take a type off one category (the other categories keep it)
+  POST /part-types/{id}/merge       fold this type into another: its products take the other's name, its categories are added to the other, then it is removed
+  DELETE /part-types/{id}           remove a type that no product uses
   POST /part-types/standardize      run the one-time clean-up again by hand (owner / admin)
 """
 import difflib
@@ -345,6 +348,66 @@ def rename_part_type(type_id: int, body: RenameIn, db: Session = Depends(get_db)
     ).rowcount
     db.commit()
     return {"ok": True, "item": {"id": cur.id, "name": new}, "products_changed": changed}
+
+
+@router.delete("/{type_id}/link/{category_id}")
+@needs(*WRITE)
+def unlink_part_type(type_id: int, category_id: int, db: Session = Depends(get_db)):
+    """Stop listing a type under one category. Products keep their type; the product screen just stops offering it for that category.
+    A type left with no category shows under every category, so `remaining` tells the screen when that has happened."""
+    if not db.execute(text("select 1 from part_types where id = :i"), {"i": type_id}).first():
+        raise HTTPException(404, "Part type not found")
+    db.execute(text("delete from part_type_categories where part_type_id = :t and category_id = :c"), {"t": type_id, "c": category_id})
+    remaining = db.execute(text("select count(*) from part_type_categories where part_type_id = :t"), {"t": type_id}).scalar() or 0
+    db.commit()
+    return {"ok": True, "remaining": int(remaining)}
+
+
+class MergeIn(BaseModel):
+    into_id: int
+
+
+@router.post("/{type_id}/merge")
+@needs(*WRITE)
+def merge_part_type(type_id: int, body: MergeIn, db: Session = Depends(get_db)):
+    """Fold a duplicate into the type to keep. Every product using this type is changed to the other type's name, and the categories this
+    type was listed under are added to the other one (unless the other has none, which means it already fits every category). Then this type is removed."""
+    if body.into_id == type_id:
+        raise HTTPException(400, "Pick a different type to merge into.")
+    rows = {r.id: r for r in db.execute(text("select id, name from part_types where id in (:a, :b) order by id for update"), {"a": type_id, "b": body.into_id}).all()}
+    src, dst = rows.get(type_id), rows.get(body.into_id)
+    if not src:
+        raise HTTPException(404, "Part type not found")
+    if not dst:
+        raise HTTPException(400, "The type to merge into does not exist.")
+    moved = db.execute(
+        text("update products set part_type = :n where lower(btrim(part_type)) = lower(btrim(:o)) and part_type is distinct from :n"),
+        {"n": dst.name, "o": src.name},
+    ).rowcount
+    has_links = db.execute(text("select 1 from part_type_categories where part_type_id = :d limit 1"), {"d": dst.id}).first()
+    if has_links:
+        db.execute(
+            text("insert into part_type_categories (part_type_id, category_id) select :d, category_id from part_type_categories where part_type_id = :s on conflict do nothing"),
+            {"d": dst.id, "s": src.id},
+        )
+    db.execute(text("delete from part_types where id = :s"), {"s": src.id})  # its category links go with it (on delete cascade)
+    db.commit()
+    return {"ok": True, "products_moved": moved, "into": {"id": dst.id, "name": dst.name}}
+
+
+@router.delete("/{type_id}")
+@needs(*WRITE)
+def delete_part_type(type_id: int, db: Session = Depends(get_db)):
+    """Remove a type nobody uses. One that products still use is refused: merge it into another type instead, which moves those products."""
+    cur = db.execute(text("select id, name from part_types where id = :i for update"), {"i": type_id}).first()
+    if not cur:
+        raise HTTPException(404, "Part type not found")
+    n = db.execute(text("select count(*) from products where lower(btrim(part_type)) = lower(btrim(:n))"), {"n": cur.name}).scalar() or 0
+    if n:
+        raise HTTPException(409, f'"{cur.name}" is used by {n} product{"" if n == 1 else "s"}. Merge it into another type instead, which moves those products.')
+    db.execute(text("delete from part_types where id = :i"), {"i": type_id})
+    db.commit()
+    return {"ok": True}
 
 
 @router.post("/standardize")

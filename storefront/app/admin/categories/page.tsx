@@ -160,6 +160,30 @@ export default function CategoriesPage() {
     }
   }
 
+  async function mergeInto(c: Cat, intoId: string) {
+    if (!intoId) return;
+    const into = byId.get(Number(intoId));
+    if (!into) return;
+    if (
+      !confirm(
+        `Merge "${path(c.id)}" into "${path(into.id)}"?\n\nIts ${c.products} product${c.products === 1 ? "" : "s"} and ${c.children} sub-categor${c.children === 1 ? "y" : "ies"} move to "${path(into.id)}", the part types listed under it are listed there too, and "${c.name}" is deleted. Its storefront address will stop working. This cannot be undone.`,
+      )
+    )
+      return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      const r = await api<{ products_moved: number; subcategories_moved: number }>(`/category-manage/${c.id}/merge`, { method: "POST", body: { into_id: into.id } });
+      setMsg({ kind: "success", text: `Merged "${c.name}" into "${path(into.id)}": ${r.products_moved} product${r.products_moved === 1 ? "" : "s"} and ${r.subcategories_moved} sub-categor${r.subcategories_moved === 1 ? "y" : "ies"} moved.` });
+      setEditId(null);
+      await load();
+    } catch (e) {
+      setMsg({ kind: "error", text: errMsg(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -175,7 +199,7 @@ export default function CategoriesPage() {
       </div>
       <p className="text-sm text-gray-600">
         The category tree that products are filed under and the storefront menu is built from. Renaming or moving a category keeps its products and its
-        web address. A category can only be deleted when it is empty.
+        web address. A category can only be deleted when it is empty: to remove one that still has products or sub-categories, open it with Edit and merge it into another category.
       </p>
       {msg && <Notice kind={msg.kind}>{msg.text}</Notice>}
 
@@ -274,6 +298,20 @@ export default function CategoriesPage() {
                             Delete
                           </button>
                         )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <label className="flex items-center gap-1">
+                          Merge into
+                          <select className={`${inputCls} !w-auto text-xs`} value="" disabled={busy} onChange={(e) => void mergeInto(c, e.target.value)}>
+                            <option value="">Pick a category…</option>
+                            {parentChoices(c.id).map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <span className="text-gray-500">moves its products, sub-categories and part types there, then deletes this one</span>
                       </div>
                     </div>
                   ) : (
