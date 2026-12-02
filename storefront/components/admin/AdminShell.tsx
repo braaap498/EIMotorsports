@@ -291,6 +291,26 @@ export default function AdminShell({ children }: { children: ReactNode }) {
     await getSupabase().auth.signOut();
   }
 
+  const isAdmin = role === "admin" || role === "owner";
+  const seesAlerts = isAdmin || ["products.view", "inventory.ship", "inventory.purchase"].some((k) => permissions.includes(k));
+  useEffect(() => {
+    if (status !== "ok" || !seesAlerts) return;
+    let live = true;
+    const load = async () => {
+      try {
+        const r = await api<{ critical: number; warning: number; notice: number }>("/dashboard/alert-counts");
+        if (live) setAlertCounts(r);
+      } catch {
+        /* keep the badges that are showing; the Dashboard itself reports a failed load */
+      }
+    };
+    void load();
+    const t = setInterval(() => void load(), 5 * 60 * 1000);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, [status, seesAlerts, pathname]);
   if (status === "loading") return <p className="p-8 text-sm text-gray-500">Loading…</p>;
   if (status === "signedout") return <LoginForm />;
   if (status === "mfa") return <AdminMfaGate onDone={() => setAttempt((n) => n + 1)} onSignOut={signOut} />;
@@ -322,26 +342,6 @@ export default function AdminShell({ children }: { children: ReactNode }) {
     );
   }
 
-  const isAdmin = role === "admin" || role === "owner";
-  const seesAlerts = isAdmin || ["products.view", "inventory.ship", "inventory.purchase"].some((k) => permissions.includes(k));
-  useEffect(() => {
-    if (status !== "ok" || !seesAlerts) return;
-    let live = true;
-    const load = async () => {
-      try {
-        const r = await api<{ critical: number; warning: number; notice: number }>("/dashboard/alert-counts");
-        if (live) setAlertCounts(r);
-      } catch {
-        /* keep the badges that are showing; the Dashboard itself reports a failed load */
-      }
-    };
-    void load();
-    const t = setInterval(() => void load(), 5 * 60 * 1000);
-    return () => {
-      live = false;
-      clearInterval(t);
-    };
-  }, [status, seesAlerts, pathname]);
   const navItems = NAV.filter((n) => isAdmin || (n.any ?? []).some((k) => permissions.includes(k)));
   // An employee whose account has no permissions yet can sign in but sees nothing to do.
   const nothingGranted = !isAdmin && navItems.length === 0;
