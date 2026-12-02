@@ -18,9 +18,20 @@ THE KIT-PART MESSAGE
   is at or under "alert_kit_own_max", default 3) AND the distributor has few left too (kits' worth at Indiana + Nevada at or under
   "alert_kit_dist_max", default 10), the kit is about to run out with no easy way to refill it. Both numbers are settings on the Drop ship page.
   It goes RED when the kit can already not be made and the distributor has none of that part either.
+
+THE ALTERNATIVES MESSAGE (yellow, "notice")
+  Two single-part products that stand in for each other (Inventory > Alternatives) share one pool of stock. When that POOL is low on our shelf
+  AND low at the distributor, one of the two is about to run out with no easy way to refill it, so order the one the distributor still has.
+  Both sides are counted in units of the first product (qty_ratio = units of B per unit of A):
+    our shelf  = free A + free B / ratio          (free = on hand minus what is set aside for orders)
+    distributor = A at Indiana + Nevada + B at Indiana + Nevada / ratio
+  It shows when our shelf <= "alert_kit_own_max" and the distributor <= "alert_kit_dist_max" (the same two settings as the kit message, on the
+  Drop ship page), at least one of the two is matched to the distributor, and the part is still in play (listed, published, or in a kit that is).
+  It is always yellow: the red / orange kit message already covers a kit that cannot be made.
 """
 import logging
 import os
+import time
 from typing import Optional
 
 from fastapi import APIRouter, Depends
@@ -35,6 +46,7 @@ from app.availability import (
     available_sql,
     dist_sql,
     dist_usable_sql,
+    linked_sql,
 )
 from app.database import get_db
 from app.stock import same_part_sql, set_aside_sql
@@ -200,6 +212,87 @@ def _kit_parts_low(db: Session) -> Optional[dict]:
     )
 
 
+def _alternatives_low(db: Session) -> Optional[dict]:
+    own_max = _int_setting(db, "alert_kit_own_max", 3)
+    dist_max = _int_setting(db, "alert_kit_dist_max", 10)
+
+    def in_play(x: str) -> str:
+        """The product is listed or published, or is a piece of a kit that is."""
+        return (
+            f"(coalesce({x}.is_published, false) or exists (select 1 from channel_listings cl where cl.product_id = {x}.id and {_ACTIVE_LISTING}) "
+            f"or exists (select 1 from product_kit_parts kx join product_kit_parts kk on {same_part_sql('kx', 'kk')} and kk.product_id <> {x}.id "
+            "  join products kp on kp.id = kk.product_id "
+            f"  where kx.product_id = {x}.id and (select count(*) from product_kit_parts z where z.product_id = kp.id) >= 2 "
+            f"  and (coalesce(kp.is_published, false) or exists (select 1 from channel_listings c3 where c3.product_id = kp.id and {_ACTIVE_LISTING.replace('cl.', 'c3.')}))))"
+        )
+
+    rows = db.execute(
+        text(
+            "select pa.qty_ratio as ratio, "
+            "a.id as a_id, a.sku_display as a_sku, a.title as a_title, a.custom_label_sku as a_label, "
+            "greatest(0, coalesce(a.quantity_on_hand, 0) - " + set_aside_sql("a") + ") as a_shelf, "
+            + dist_sql("a") + " as a_dist, coalesce(" + linked_sql("a") + ", false) as a_linked, "
+            "b.id as b_id, b.sku_display as b_sku, b.title as b_title, b.custom_label_sku as b_label, "
+            "greatest(0, coalesce(b.quantity_on_hand, 0) - " + set_aside_sql("b") + ") as b_shelf, "
+            + dist_sql("b") + " as b_dist, coalesce(" + linked_sql("b") + ", false) as b_linked "
+            "from part_alternatives pa join products a on a.id = pa.product_a join products b on b.id = pa.product_b "
+            "where (select count(*) from product_kit_parts z where z.product_id = a.id) = 1 "
+            "and (select count(*) from product_kit_parts z where z.product_id = b.id) = 1 "
+            f"and ({in_play('a')} or {in_play('b')})"
+        )
+    ).all()
+
+    def name(sku: Optional[str], label: Optional[str], title: Optional[str]) -> str:
+        return (sku or "") + (f" ({label})" if label else "") + (f" · {title[:50]}" if title else "")
+
+    found = []
+    for r in rows:
+        if not (r.a_linked or r.b_linked):
+            continue  # neither side is matched to the distributor, so there is nothing to judge the distributor's stock by
+        ratio = float(r.ratio or 1) or 1.0
+        shelf = int(r.a_shelf) + int(int(r.b_shelf) / ratio)
+        dist_a = int(r.a_dist) if r.a_linked else 0
+        dist_b = int(r.b_dist) if r.b_linked else 0
+        dist = dist_a + int(dist_b / ratio)
+        if shelf > own_max or dist > dist_max:
+            continue
+        # the side to order: whichever the distributor has more of, counted in the same units
+        options = []
+        if r.a_linked:
+            options.append((dist_a, "a"))
+        if r.b_linked:
+            options.append((int(dist_b / ratio), "b"))
+        best = max(options)
+        if best[0] <= 0:
+            advice = "the distributor has none of either right now"
+        else:
+            pick = (r.a_sku, r.a_label) if best[1] == "a" else (r.b_sku, r.b_label)
+            advice = f"order {name(pick[0], pick[1], None)}, the distributor has more of it"
+        a_txt = f"{name(r.a_sku, r.a_label, None)}: shelf {int(r.a_shelf)}, distributor {dist_a if r.a_linked else 'not matched'}"
+        b_txt = f"{name(r.b_sku, r.b_label, None)}: shelf {int(r.b_shelf)}, distributor {dist_b if r.b_linked else 'not matched'}"
+        found.append(
+            (
+                shelf, dist,
+                {
+                    "label": name(r.a_sku, r.a_label, r.a_title) + "  ⇄  " + name(r.b_sku, r.b_label, r.b_title),
+                    "text": f"{a_txt}; {b_txt}. Together: shelf {shelf}, distributor {dist}. {advice[0].upper()}{advice[1:]}.",
+                    "href": f"/admin/products/{r.a_id if best[1] == 'a' else r.b_id}" if best[0] > 0 else "/admin/inventory?tab=alternatives",
+                },
+            )
+        )
+    if not found:
+        return None
+    found.sort(key=lambda t: (t[0], t[1], t[2]["label"]))  # the emptiest pools first
+    n = len(found)
+    return _alert(
+        "alternatives_low", "notice",
+        f"{n} part{'s' if n != 1 else ''} with an alternative running low",
+        f"Together the part and its alternative are down to {own_max} or fewer on our shelf and {dist_max} or fewer at the distributor. "
+        "One of them is about to run out: order the one the distributor still has.",
+        "/admin/inventory?tab=alternatives", [t[2] for t in found],
+    )
+
+
 def _guard_rail_holds(db: Session) -> Optional[dict]:
     """Drop ship products where the distributor cannot fill a sale (empty, or too little left after the safety margin). Drop ship is
     paused for them: the listing sells from OUR shelf, or shows 0 when we have none either. It resumes by itself when the distributor restocks."""
@@ -232,12 +325,17 @@ def _guard_rail_holds(db: Session) -> Optional[dict]:
     )
 
 
-CHECKS = (_urgent_orders, _dropship_problems, _dropship_health, _kit_parts_low, _feed_stale, _qty_push_failed, _guard_rail_holds)
+CHECKS = (_urgent_orders, _dropship_problems, _dropship_health, _kit_parts_low, _alternatives_low, _feed_stale, _qty_push_failed, _guard_rail_holds)
 
 
-@router.get("/alerts")
-@needs(*READ)
-def alerts(db: Session = Depends(get_db)):
+_CACHE: dict = {"at": 0.0, "value": None}
+CACHE_SECONDS = 30  # the Dashboard and the side-menu badges ask for the same list; run the checks once for both
+
+
+def _compute(db: Session) -> dict:
+    now = time.monotonic()
+    if _CACHE["value"] is not None and now - _CACHE["at"] < CACHE_SECONDS:
+        return _CACHE["value"]
     out: list[dict] = []
     failed: list[str] = []  # checks that could not run: the Dashboard says so, so "no messages" is never a silent failure
     for fn in CHECKS:
@@ -250,4 +348,23 @@ def alerts(db: Session = Depends(get_db)):
             log.exception("dashboard check %s failed", fn.__name__)
             failed.append(f"{fn.__name__.lstrip('_')}: {(str(e).strip().splitlines() or [type(e).__name__])[0][:160]}")
     out.sort(key=lambda a: ORDER.get(a["level"], 9))
-    return {"alerts": out, "failed": failed}
+    value = {"alerts": out, "failed": failed}
+    _CACHE["at"], _CACHE["value"] = now, value
+    return value
+
+
+@router.get("/alerts")
+@needs(*READ)
+def alerts(db: Session = Depends(get_db)):
+    return _compute(db)
+
+
+@router.get("/alert-counts")
+@needs(*READ)
+def alert_counts(db: Session = Depends(get_db)):
+    """How many messages of each color the Dashboard has, for the badges on the side menu. Counts messages, not the items inside them."""
+    got = _compute(db)
+    counts = {lvl: 0 for lvl in ORDER}
+    for a in got["alerts"]:
+        counts[a["level"]] = counts.get(a["level"], 0) + 1
+    return {**counts, "failed": len(got["failed"])}

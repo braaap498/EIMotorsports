@@ -190,6 +190,8 @@ export default function AdminShell({ children }: { children: ReactNode }) {
   const [email, setEmail] = useState("");
   const [role, setRole] = useState("");
   const [permissions, setPermissions] = useState<string[]>([]);
+  // How many Dashboard messages of each color there are, shown as badges on the Dashboard menu item (GET /dashboard/alert-counts).
+  const [alertCounts, setAlertCounts] = useState<{ critical: number; warning: number; notice: number } | null>(null);
   const [daysLeft, setDaysLeft] = useState<number | null>(null);
   const [problem, setProblem] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -321,6 +323,25 @@ export default function AdminShell({ children }: { children: ReactNode }) {
   }
 
   const isAdmin = role === "admin" || role === "owner";
+  const seesAlerts = isAdmin || ["products.view", "inventory.ship", "inventory.purchase"].some((k) => permissions.includes(k));
+  useEffect(() => {
+    if (status !== "ok" || !seesAlerts) return;
+    let live = true;
+    const load = async () => {
+      try {
+        const r = await api<{ critical: number; warning: number; notice: number }>("/dashboard/alert-counts");
+        if (live) setAlertCounts(r);
+      } catch {
+        /* keep the badges that are showing; the Dashboard itself reports a failed load */
+      }
+    };
+    void load();
+    const t = setInterval(() => void load(), 5 * 60 * 1000);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, [status, seesAlerts, pathname]);
   const navItems = NAV.filter((n) => isAdmin || (n.any ?? []).some((k) => permissions.includes(k)));
   // An employee whose account has no permissions yet can sign in but sees nothing to do.
   const nothingGranted = !isAdmin && navItems.length === 0;
@@ -348,6 +369,25 @@ export default function AdminShell({ children }: { children: ReactNode }) {
                 }`}
               >
                 {n.label}
+                {n.href === "/admin" && alertCounts && (alertCounts.critical > 0 || alertCounts.warning > 0 || alertCounts.notice > 0) && (
+                  <span className="ml-2 inline-flex items-center gap-1 align-middle">
+                    {alertCounts.critical > 0 && (
+                      <span className="min-w-[1.25rem] rounded-full bg-red-600 px-1.5 text-center text-[11px] font-bold leading-5 text-white" title={`${alertCounts.critical} critical message${alertCounts.critical === 1 ? "" : "s"} on the Dashboard`}>
+                        {alertCounts.critical}
+                      </span>
+                    )}
+                    {alertCounts.warning > 0 && (
+                      <span className="min-w-[1.25rem] rounded-full bg-orange-500 px-1.5 text-center text-[11px] font-bold leading-5 text-white" title={`${alertCounts.warning} warning${alertCounts.warning === 1 ? "" : "s"} on the Dashboard`}>
+                        {alertCounts.warning}
+                      </span>
+                    )}
+                    {alertCounts.notice > 0 && (
+                      <span className="min-w-[1.25rem] rounded-full bg-yellow-400 px-1.5 text-center text-[11px] font-bold leading-5 text-yellow-950" title={`${alertCounts.notice} notice${alertCounts.notice === 1 ? "" : "s"} on the Dashboard`}>
+                        {alertCounts.notice}
+                      </span>
+                    )}
+                  </span>
+                )}
               </Link>
             );
           })}
