@@ -118,27 +118,54 @@ export function ShipToCell({ ship }: { ship: ShipTo }) {
   );
 }
 
-/** The inside of an "Item sold" cell: the item, then our EI SKU, then the custom label, then the store. */
+/** A part's main photo, the same picture the Products and Stock lists show. No photo (or a link that no longer loads) shows an empty frame. */
+export function ProductThumb({ src, className = "h-14 w-14" }: { src?: string | null; className?: string }) {
+  const [bad, setBad] = useState(false);
+  if (!src || bad) return <div className={`${className} shrink-0 rounded border border-gray-200 bg-gray-50`} />;
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={src}
+      alt=""
+      loading="lazy"
+      referrerPolicy="no-referrer"
+      className={`${className} shrink-0 rounded border border-gray-200 bg-white object-contain`}
+      onError={() => setBad(true)}
+    />
+  );
+}
+
+/** The inside of an "Item sold" cell: the item, then our EI SKU, then the custom label, then the store.
+    Pass `thumb` (a photo link, or null for none) to show the part's picture beside the text. */
 export function ItemSoldCell({
   title,
   titleText,
   sku,
   label,
   store,
+  thumb,
 }: {
   title: ReactNode; // the item (may be a link)
   titleText?: string | null; // plain text for the hover tooltip
   sku?: string | null;
   label?: string | null;
   store?: string | null;
+  thumb?: string | null;
 }) {
-  return (
+  const text = (
     <>
       <div className="truncate" title={titleText ?? undefined}>{title}</div>
       {sku && <div className="truncate text-xs text-gray-600" title={sku}>{sku}</div>}
       {label && <div className="break-all text-xs font-medium text-blue-700">{label}</div>}
       {store && <div className="truncate text-xs text-gray-500" title={store}>{store}</div>}
     </>
+  );
+  if (thumb === undefined) return text;
+  return (
+    <div className="flex items-start gap-3">
+      <ProductThumb src={thumb} />
+      <div className="min-w-0 flex-1">{text}</div>
+    </div>
   );
 }
 
@@ -186,10 +213,13 @@ export function OrderShipControls({
   o,
   onPatch,
   onError,
+  stacked = false,
 }: {
   o: OrderLike;
   onPatch: (p: Patch) => void;
   onError: (msg: string) => void;
+  /** Open-order screen: big Open eBay label button with Mark shipped under it, tracking last. The table rows keep the compact layout. */
+  stacked?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
@@ -275,10 +305,8 @@ export function OrderShipControls({
 
   const link = o.tracking_number ? trackingUrl(o.tracking_carrier, o.tracking_number) : null;
 
-  return (
-    <div className="space-y-1.5">
-      {/* tracking */}
-      <div className="text-xs">
+  const trackingBlock = (
+    <div className="text-xs">
         {o.tracking_number ? (
           <span className="text-gray-700">
             {o.tracking_carrier ? `${o.tracking_carrier} ` : ""}
@@ -296,13 +324,18 @@ export function OrderShipControls({
           </button>
         )}
         {waiting && !o.tracking_number && waitNote && <div className="mt-0.5 text-gray-500">{waitNote}</div>}
-      </div>
+    </div>
+  );
+
+  return (
+    <div className={stacked ? "space-y-3" : "space-y-1.5"}>
+      {!stacked && trackingBlock}
 
       {/* label + shipped */}
-      <div className="flex flex-wrap items-center gap-1.5">
+      <div className={stacked ? "flex flex-col items-start gap-3" : "flex flex-wrap items-center gap-1.5"}>
         {!shipped && (
           <a
-            className={`${btn2Cls} !px-2 !py-1 !text-xs`}
+            className={stacked ? `${btnCls} !px-6 !py-3 !text-base` : `${btn2Cls} !px-2 !py-1 !text-xs`}
             href={ebayOrderUrl(o.ebay_order_id)}
             target="_blank"
             rel="noopener noreferrer"
@@ -332,7 +365,7 @@ export function OrderShipControls({
         ) : (
           <button
             type="button"
-            className={`${btnCls} !px-2 !py-1 !text-xs`}
+            className={stacked ? `${btn2Cls} !px-4 !py-2 !text-sm` : `${btnCls} !px-2 !py-1 !text-xs`}
             onClick={() => {
               setOpen(true);
               if (!o.tracking_number) void checkTracking(true); // the window fills in the number if eBay already has it
@@ -342,6 +375,8 @@ export function OrderShipControls({
           </button>
         )}
       </div>
+
+      {stacked && trackingBlock}
 
       {open && (
         <ShipModal

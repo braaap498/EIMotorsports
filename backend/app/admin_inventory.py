@@ -124,6 +124,25 @@ def _thumb(db: Session, product_id: int) -> Optional[str]:
     return thumb_url(r.image_key) or r.source_url
 
 
+def _thumbs_for(db: Session, product_ids) -> dict:
+    """{product id: main photo thumbnail} for many parts in one query (the same photo the Products list shows)."""
+    ids = sorted({int(i) for i in product_ids if i})
+    if not ids:
+        return {}
+    try:
+        found = db.execute(
+            text(
+                "select distinct on (product_id) product_id, image_key, source_url from product_photos "
+                "where product_id = any(cast(:ids as bigint[])) order by product_id, is_primary desc, sort_order, id"
+            ),
+            {"ids": ids},
+        ).all()
+    except Exception:
+        db.rollback()
+        return {}
+    return {t.product_id: (thumb_url(t.image_key) or t.source_url) for t in found}
+
+
 def _prod(db: Session, row) -> dict:
     return {
         "id": row.id,
@@ -1419,7 +1438,9 @@ with q as (
          case when o.picked_at is not null then 'ship' else 'pick' end as status,
          null::text as ship_service, null::text as ship_name, null::text as ship_street1, null::text as ship_street2, null::text as ship_city, null::text as ship_state, null::text as ship_zip, null::text as ship_country, null::boolean as ship_via_hub,
          null::text as custom_labels,
-         null::text as ei_skus
+         null::text as ei_skus,
+         (select oi.product_id from order_items oi join products p on p.id = oi.product_id
+           where oi.order_id = o.id order by oi.product_id limit 1)::bigint as first_pid
   from orders o
   where o.status = 'paid' and o.shipped_at is null
     and (:q = '' or o.order_number ilike :like or o.customer_name ilike :like
@@ -1430,14 +1451,20 @@ with q as (
          sum(l.quantity * coalesce(l.pieces_per_sale, 1))::int, min(coalesce(l.title, '')), count(*)::int, min(l.store), null::bigint,
          case when bool_or(o.shipped_at_ebay is not null) then 'shipped'
               when bool_and(l.state = 'dropship') then 'dropship'
+              when bool_and(l.state = 'picked') then 'ship'
               else 'pick' end,
          min(o.shipping_service), min(o.ship_name), min(o.ship_street1), min(o.ship_street2), min(o.ship_city), min(o.ship_state), min(o.ship_zip), min(o.ship_country), bool_or(o.ship_via_hub),
          string_agg(distinct nullif(trim(l.custom_label), ''), ', ' order by nullif(trim(l.custom_label), '')),
-         string_agg(distinct nullif(p.sku, 'EI-0000000'), ', ' order by nullif(p.sku, 'EI-0000000'))
+         string_agg(distinct nullif(p.sku, 'EI-0000000'), ', ' order by nullif(p.sku, 'EI-0000000')),
+         (array_agg(l.product_id order by l.id) filter (where l.product_id is not null))[1]::bigint
   from ebay_order_lines l
   join ebay_orders o on o.id = l.order_pk
   left join products p on p.id = l.product_id
-  where (l.state = 'reserved' or (l.state = 'dropship' and o.shipped_at_ebay is null))
+  where (l.state = 'reserved' or (l.state = 'dropship' and o.shipped_at_ebay is null)
+         -- parts committed (picked) but the order is not shipped yet: it stays in the list until it is marked shipped.
+         -- 30 days = ebay_sales.AWAITING_SHIP_DAYS, so old picked orders that were never marked shipped here do not flood the list.
+         or (l.state = 'picked' and o.shipped_at_ebay is null and not coalesce(o.cancelled, false)
+             and l.picked_at > now() - interval '30 days'))
     and (:q = '' or l.ebay_order_id ilike :like or l.ebay_item_id ilike :like or l.custom_label ilike :like
          or l.title ilike :like or p.sku ilike :like or o.tracking_number ilike :like)
   group by l.order_pk, l.ebay_order_id
@@ -1449,7 +1476,8 @@ with q as (
               else 'pick' end,
          null::text, null::text, null::text, null::text, null::text, null::text, null::text, null::text, null::boolean,
          null::text,
-         null::text
+         null::text,
+         (array_agg(l.product_id order by l.id) filter (where l.product_id is not null))[1]::bigint
   from amazon_order_lines l
   join amazon_orders o on o.id = l.order_pk
   where not o.cancelled
@@ -1597,6 +1625,7 @@ def order_queue(
     ds_stage = _drop_ship_stages(db, [*pinned, *rows])
     wh_name = _default_warehouse_name(db)
     eios = order_activity.eio_numbers(db, [(r.channel, r.order_ref) for r in [*pinned, *rows]])
+    thumbs = _thumbs_for(db, [r.first_pid for r in [*pinned, *rows] if r.first_pid])
     items = []
     for r in [*pinned, *rows]:
         title = (r.first_title or "").strip()
@@ -1632,6 +1661,7 @@ def order_queue(
                 "urgent_reasons": urgent.get(k, []),
                 "decision": decided.get(k),
                 "ship": _ship_of(r),
+                "thumb": thumbs.get(r.first_pid) if r.first_pid else None,
             }
         )
     return {"total": int(main_total or 0) + len(pinned), "channels": ["Website", "eBay", "Amazon"], "items": items}
@@ -2074,15 +2104,23 @@ def ship_lines(reference: str = Query(..., max_length=100), db: Session = Depend
     table, col = ("amazon_order_lines", "amazon_order_id") if amazon else ("ebay_order_lines", "ebay_order_id")
     rows = db.execute(
         text(
-            f"select l.product_id, p.sku_display as sku, p.title, sum(l.quantity * coalesce(l.pieces_per_sale, 1)) as units, "
+            f"select l.product_id, p.sku_display as sku, p.title, p.bin_location, sum(l.quantity * coalesce(l.pieces_per_sale, 1)) as units, "
             f"(select count(*) from product_kit_parts k where k.product_id = l.product_id) >= 2 as is_kit "
             f"from {table} l join products p on p.id = l.product_id "
             f"where lower(l.{col}) = lower(:r) and l.state = 'reserved' and l.product_id is not null "
-            f"group by l.product_id, p.sku_display, p.title order by min(l.id)"
+            f"group by l.product_id, p.sku_display, p.title, p.bin_location order by min(l.id)"
         ),
         {"r": ref},
     ).all()
-    return {"channel": "Amazon" if amazon else "eBay", "items": [{"product_id": r.product_id, "sku": r.sku, "title": r.title, "units": int(r.units), "is_kit": bool(r.is_kit)} for r in rows]}
+    thumbs = _thumbs_for(db, [r.product_id for r in rows])
+    return {
+        "channel": "Amazon" if amazon else "eBay",
+        "items": [
+            {"product_id": r.product_id, "sku": r.sku, "title": r.title, "units": int(r.units), "is_kit": bool(r.is_kit),
+             "bin_location": r.bin_location, "thumb": thumbs.get(r.product_id)}
+            for r in rows
+        ],
+    }
 
 
 class ShortIn(BaseModel):

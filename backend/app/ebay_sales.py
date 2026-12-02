@@ -54,6 +54,7 @@ from sqlalchemy.orm import Session
 from app.auth import AuthUser, current_user, needs, require_admin, require_route_access
 from app import order_activity
 from app.database import _session_factory, get_db
+from app.images import thumb_url
 from app.ebay_edit import NS, _ensure_zero_table, _failed, _first_message, _read_item, _trading
 from app.stock import available_sql, lock_products, take_kit_components
 
@@ -1411,18 +1412,25 @@ def lines(
     return _query_lines(db, store, state, q, sort, dir, offset, limit, date_from, date_to)
 
 
+# Picked orders that were never marked shipped here stop showing after this many days (keeps old history out of the list).
+AWAITING_SHIP_DAYS = 30
+
+
 @ship_router.get("/lines")
 @needs("inventory.ship")
 def ship_lines(
     q: str = "",
     sort: str = "date",
     dir: str = "asc",
+    awaiting_ship: bool = False,
     offset: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=200),
     db: Session = Depends(get_db),
 ):
-    """The Inventory screen: only lines whose parts are still set aside (not picked, not released, not cancelled)."""
-    return _query_lines(db, "", "reserved", q, sort, dir, offset, limit)
+    """The Inventory screen: lines whose parts are still set aside (not picked, not released, not cancelled).
+    awaiting_ship=true also returns lines that are picked but whose order is not shipped yet (the open-order screen needs them
+    for the label and Mark shipped steps)."""
+    return _query_lines(db, "", "open" if awaiting_ship else "reserved", q, sort, dir, offset, limit)
 
 
 @ship_router.get("/to-pick-count")
@@ -1456,7 +1464,12 @@ def _query_lines(
     if store.strip():
         where.append("l.store = :store")
         params["store"] = store.strip()
-    if state.strip():
+    if state.strip() == "open":  # set aside, or picked and still waiting to be shipped
+        where.append(
+            "(l.state = 'reserved' or (l.state = 'picked' and o.shipped_at_ebay is null and not coalesce(o.cancelled, false) "
+            f"and l.picked_at > now() - interval '{AWAITING_SHIP_DAYS} days'))"
+        )
+    elif state.strip():
         where.append("l.state = :state")
         params["state"] = state.strip()
     if q.strip():
@@ -1496,6 +1509,23 @@ def _query_lines(
         params,
     ).all()
     items = [dict(r._mapping) for r in rows]
+    # each part's main photo, the same one the Products list shows (one query for the page)
+    thumbs: dict = {}
+    pids = sorted({i["product_id"] for i in items if i["product_id"]})
+    if pids:
+        try:
+            for t in db.execute(
+                text(
+                    "select distinct on (product_id) product_id, image_key, source_url from product_photos "
+                    "where product_id = any(cast(:ids as bigint[])) order by product_id, is_primary desc, sort_order, id"
+                ),
+                {"ids": pids},
+            ).all():
+                thumbs[t.product_id] = thumb_url(t.image_key) or t.source_url
+        except Exception:
+            db.rollback()  # the list must work without photos
+    for i in items:
+        i["thumb"] = thumbs.get(i["product_id"])
     # EIO number of each order (made now if it has none), numbered oldest sale first
     oldest_first = sorted(items, key=lambda d: (d["sale_date"] is None, d["sale_date"]))
     eios = order_activity.eio_numbers(db, [("eBay", d["ebay_order_id"]) for d in oldest_first])
