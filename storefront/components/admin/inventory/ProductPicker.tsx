@@ -156,7 +156,16 @@ export default function ProductPicker({
       {paged && rows && rows.length > 0 && <Pager total={total} limit={MAX_RESULTS} offset={offset} onChange={setOffset} />}
       {rich && rows && rows.length > 0 && (
         <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
-          <table className="w-full min-w-[40rem] text-left text-sm">
+          <table className="w-full min-w-[56rem] table-fixed text-left text-sm">
+            {/* Fixed column widths: they never change when the list is sorted or the page changes. Part takes the rest. */}
+            <colgroup>
+              <col className="w-36" /> {/* SKU */}
+              <col className="w-40" /> {/* Custom label */}
+              <col /> {/* Part */}
+              <col className="w-32" /> {/* Bin/Shelf */}
+              <col className="w-28" /> {/* On hand */}
+              <col className="w-32" /> {/* Barcodes */}
+            </colgroup>
             <thead className="bg-gray-50 text-xs uppercase text-gray-500">
               <tr>
                 {COLUMNS.map((c) => (
@@ -177,7 +186,7 @@ export default function ProductPicker({
             <tbody className="divide-y divide-gray-100">
               {rows.map((r) => (
                 <tr key={r.id} className="cursor-pointer hover:bg-gray-50" onClick={() => onPick(r)}>
-                  <td className="whitespace-nowrap px-3 py-2 text-gray-600">{r.sku}</td>
+                  <td className="truncate px-3 py-2 text-gray-600" title={r.sku}>{r.sku}</td>
                   <td className="break-all px-3 py-2 text-gray-600">{r.custom_label || "—"}</td>
                   <td className="px-3 py-2 font-medium">
                     <div className="flex items-center gap-2">
@@ -196,10 +205,10 @@ export default function ProductPicker({
                       ) : (
                         <div className="h-10 w-10 shrink-0 rounded border border-dashed border-gray-200" />
                       )}
-                      <span>{r.title}</span>
+                      <span className="min-w-0 break-words">{r.title}</span>
                     </div>
                   </td>
-                  <td className="whitespace-nowrap px-3 py-2 text-gray-600">{r.bin_location || "—"}</td>
+                  <td className="truncate px-3 py-2 text-gray-600" title={r.bin_location ?? ""}>{r.bin_location || "—"}</td>
                   <td className="px-3 py-2">{r.quantity_on_hand ?? 0}</td>
                   <td className="px-3 py-2">{r.barcode_count}</td>
                 </tr>
