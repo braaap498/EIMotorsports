@@ -156,12 +156,12 @@ export default function ProductPicker({
       {paged && rows && rows.length > 0 && <Pager total={total} limit={MAX_RESULTS} offset={offset} onChange={setOffset} />}
       {rich && rows && rows.length > 0 && (
         <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
-          <table className="w-full min-w-[56rem] table-fixed text-left text-sm">
+          <table className="w-full min-w-[72rem] table-fixed text-left text-sm">
             {/* Fixed column widths: they never change when the list is sorted or the page changes. Part takes the rest. */}
             <colgroup>
-              <col className="w-36" /> {/* SKU */}
-              <col className="w-40" /> {/* Custom label */}
-              <col /> {/* Part */}
+              <col className="w-40" /> {/* SKU: same width as the Products page */}
+              <col className="w-[24rem]" /> {/* Custom label: same as the Products page */}
+              <col /> {/* Part: takes the rest, like Title on the Products page */}
               <col className="w-32" /> {/* Bin/Shelf */}
               <col className="w-28" /> {/* On hand */}
               <col className="w-32" /> {/* Barcodes */}
@@ -187,7 +187,7 @@ export default function ProductPicker({
               {rows.map((r) => (
                 <tr key={r.id} className="cursor-pointer hover:bg-gray-50" onClick={() => onPick(r)}>
                   <td className="truncate px-3 py-2 text-gray-600" title={r.sku}>{r.sku}</td>
-                  <td className="break-all px-3 py-2 text-gray-600">{r.custom_label || "—"}</td>
+                  <td className="whitespace-nowrap px-3 py-2 text-gray-600">{r.custom_label || "—"}</td>
                   <td className="px-3 py-2 font-medium">
                     <div className="flex items-center gap-2">
                       {r.thumb ? (

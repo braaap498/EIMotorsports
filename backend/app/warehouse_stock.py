@@ -313,7 +313,7 @@ def _stock_cte(kind: str, status: str, words: int) -> str:
         conds.append(
             f"(p.title ilike cast(:q{i} as text) or p.sku ilike cast(:q{i} as text) or p.sku_display ilike cast(:q{i} as text) "
             f"or p.ebay_item_id ilike cast(:q{i} as text) or p.manufacturer_part_number ilike cast(:q{i} as text) "
-            f"or {binx} ilike cast(:q{i} as text) "
+            f"or p.custom_label_sku ilike cast(:q{i} as text) or {binx} ilike cast(:q{i} as text) "
             f"or exists (select 1 from product_barcodes b where b.product_id = p.id and b.code ilike cast(:q{i} as text)))"
         )
     extra = (" and " + " and ".join(conds)) if conds else ""
@@ -321,20 +321,20 @@ def _stock_cte(kind: str, status: str, words: int) -> str:
     if kind == "all":
         base = (
             f"select p.id, p.sku_display as sku, p.title, coalesce(p.is_active, true) as is_active, coalesce(p.quantity_on_hand, 0) as qty, "
-            f"       p.bin_location as bin_location, p.reorder_point as reorder_point, {set_aside_sql('p')} as set_aside, 0 as before_qty "
+            f"       p.bin_location as bin_location, p.custom_label_sku as custom_label, p.reorder_point as reorder_point, {set_aside_sql('p')} as set_aside, 0 as before_qty "
             f"from products p where true{extra}"
         )
     elif is_main:
         base = (
             f"select p.id, p.sku_display as sku, p.title, coalesce(p.is_active, true) as is_active, {main_qty} as qty, "
-            f"       p.bin_location as bin_location, p.reorder_point as reorder_point, {set_aside_sql('p')} as set_aside, 0 as before_qty "
+            f"       p.bin_location as bin_location, p.custom_label_sku as custom_label, p.reorder_point as reorder_point, {set_aside_sql('p')} as set_aside, 0 as before_qty "
             f"from products p left join {_OTHERS} o on o.product_id = p.id "
             f"where ({main_qty} > 0 or not exists (select 1 from warehouse_stock x where x.product_id = p.id)){extra}"
         )
     else:
         base = (
             f"select p.id, p.sku_display as sku, p.title, coalesce(p.is_active, true) as is_active, s.quantity as qty, "
-            f"       p.bin_location as bin_location, s.reorder_point as reorder_point, {set_aside_sql('p')} as set_aside, "
+            f"       p.bin_location as bin_location, p.custom_label_sku as custom_label, s.reorder_point as reorder_point, {set_aside_sql('p')} as set_aside, "
             f"       {main_qty} + coalesce((select sum(x.quantity) from warehouse_stock x where x.product_id = p.id and x.warehouse_id < :w), 0) as before_qty "
             f"from warehouse_stock s join products p on p.id = s.product_id left join {_OTHERS} o on o.product_id = p.id "
             f"where s.warehouse_id = :w{extra}"
@@ -402,6 +402,7 @@ def stock_changes(
 
 _STOCK_SORTS = {
     "sku": "wr.sku",
+    "label": "lower(wr.custom_label)",
     "part": "lower(wr.title)",
     "bin": "wr.bin_location",
     "onhand": "wr.qty",
@@ -438,7 +439,7 @@ def _stock_response(
     rows = db.execute(
         text(
             cte
-            + "select wr.id, wr.sku, wr.title, wr.is_active, wr.qty as quantity, wr.bin_location, wr.reorder_point, wr.reserved, wr.available, "
+            + "select wr.id, wr.sku, wr.title, wr.is_active, wr.qty as quantity, wr.custom_label, wr.bin_location, wr.reorder_point, wr.reserved, wr.available, "
             "       coalesce(p.on_order, false) as on_order, p.expected_date, "
             "       exists (select 1 from po_lines l join po_headers ph on ph.id = l.po_id "
             "         where l.product_id = p.id and l.received_at is null and ph.status <> 'cancelled') as has_open_po, "
@@ -478,7 +479,7 @@ def all_warehouses_stock(
     status: str = Query("active", pattern="^(all|active|inactive)$"),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
-    sort: Optional[str] = Query(None, pattern="^(sku|part|bin|onhand|reserved|available|level|short|status)$"),
+    sort: Optional[str] = Query(None, pattern="^(sku|label|part|bin|onhand|reserved|available|level|short|status)$"),
     dir: str = Query("asc", pattern="^(asc|desc)$"),
     db: Session = Depends(get_db),
 ):
@@ -496,7 +497,7 @@ def warehouse_stock_list(
     status: str = Query("active", pattern="^(all|active|inactive)$"),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
-    sort: Optional[str] = Query(None, pattern="^(sku|part|bin|onhand|reserved|available|level|short|status)$"),
+    sort: Optional[str] = Query(None, pattern="^(sku|label|part|bin|onhand|reserved|available|level|short|status)$"),
     dir: str = Query("asc", pattern="^(asc|desc)$"),
     db: Session = Depends(get_db),
 ):

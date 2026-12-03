@@ -13,6 +13,7 @@ import ScanAdjust from "./ScanAdjust";
 type Row = {
   id: number;
   sku: string;
+  custom_label: string | null;
   title: string;
   thumb: string | null; // the part's main photo
   quantity: number; // on hand in this warehouse
@@ -31,7 +32,7 @@ type Resp = { total: number; low_count: number; out_count: number; items: Row[] 
 type View = "all" | "low" | "out";
 type Status = "all" | "active" | "inactive";
 type Note = "" | "saving" | "saved";
-type SortKey = "sku" | "part" | "bin" | "onhand" | "reserved" | "available" | "level" | "short" | "status";
+type SortKey = "sku" | "label" | "part" | "bin" | "onhand" | "reserved" | "available" | "level" | "short" | "status";
 
 const LIMIT = 50;
 // Low = something left to sell but at or under the restock level. Nothing left is "Out", never both.
@@ -60,7 +61,7 @@ export default function WarehouseStock({ warehouseId, name, isMain, canEdit, act
   };
 
   const hasAction = !isMain && !isAll;
-  const colKeys = ["sku", "part", "bin", "onhand", "reserved", "available", "level", ...(view === "low" ? ["short"] : []), "status", ...(hasAction ? ["action"] : [])];
+  const colKeys = ["sku", "label", "part", "bin", "onhand", "reserved", "available", "level", ...(view === "low" ? ["short"] : []), "status", ...(hasAction ? ["action"] : [])];
 
   // Every column is as wide as its widest content seen so far and never shrinks, so nothing shifts between pages or tabs.
   const tableRef = useRef<HTMLTableElement>(null);
@@ -157,7 +158,7 @@ export default function WarehouseStock({ warehouseId, name, isMain, canEdit, act
       {label}
     </button>
   );
-  const cols = (view === "low" ? 9 : 8) + (hasAction ? 1 : 0);
+  const cols = (view === "low" ? 10 : 9) + (hasAction ? 1 : 0);
 
   return (
     <div className="space-y-4">
@@ -179,7 +180,7 @@ export default function WarehouseStock({ warehouseId, name, isMain, canEdit, act
           className={`${inputCls} w-[24rem] max-w-full`}
           value={qInput}
           onChange={(e) => setQInput(e.target.value)}
-          placeholder="Search title, SKU, part number, bin or barcode"
+          placeholder="Search title, SKU, custom label, part number, bin or barcode"
         />
         <label className="flex items-center gap-2 text-sm text-gray-600">
           Status
@@ -247,15 +248,17 @@ export default function WarehouseStock({ warehouseId, name, isMain, canEdit, act
           <thead className="bg-gray-50 text-xs uppercase text-gray-500">
             <tr>
               <SortTh label="SKU" k="sku" sort={sort} onSort={onSort} />
+              <SortTh label="Custom label" k="label" sort={sort} onSort={onSort} />
               <SortTh label="Part" k="part" sort={sort} onSort={onSort} />
-              <SortTh label="Bin/Shelf" k="bin" sort={sort} onSort={onSort} />
-              <SortTh label="On hand" k="onhand" sort={sort} onSort={onSort} />
-              <SortTh label="Reserved" k="reserved" sort={sort} onSort={onSort} />
-              <SortTh label="Available" k="available" sort={sort} onSort={onSort} />
-              <SortTh label="Restock level" k="level" sort={sort} onSort={onSort} />
-              {view === "low" && <SortTh label="Short by" k="short" sort={sort} onSort={onSort} />}
-              <SortTh label="Status" k="status" sort={sort} onSort={onSort} />
-              {hasAction && <th className="px-3 py-2"></th>}
+              {/* From Bin/Shelf to the right the columns are packed tighter (px-2, short headings) */}
+              <SortTh label="Bin/Shelf" k="bin" sort={sort} onSort={onSort} className="px-2 py-2" />
+              <SortTh label="On hand" k="onhand" sort={sort} onSort={onSort} className="px-2 py-2" />
+              <SortTh label="Reserved" k="reserved" sort={sort} onSort={onSort} className="px-2 py-2" />
+              <SortTh label="Avail." k="available" sort={sort} onSort={onSort} className="px-2 py-2" />
+              <SortTh label="Restock" k="level" sort={sort} onSort={onSort} className="px-2 py-2" />
+              {view === "low" && <SortTh label="Short by" k="short" sort={sort} onSort={onSort} className="px-2 py-2" />}
+              <SortTh label="Status" k="status" sort={sort} onSort={onSort} className="px-2 py-2" />
+              {hasAction && <th className="px-2 py-2"></th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
@@ -455,6 +458,7 @@ function StockRow({
   return (
     <ClickRow href={`/admin/products/${row.id}`}>
       <td className="whitespace-nowrap px-3 py-2">{row.sku}</td>
+      <td className="whitespace-nowrap px-3 py-2 text-gray-600">{row.custom_label || "—"}</td>
       <td className="min-w-[14rem] px-3 py-2">
         <div className="flex items-center gap-3">
           {row.thumb ? (
@@ -480,17 +484,17 @@ function StockRow({
           </div>
         </div>
       </td>
-      <td className="whitespace-nowrap px-3 py-2 font-semibold">{row.bin_location || "—"}</td>
-      <td className="whitespace-nowrap px-3 py-2">
-        <EditCell value={String(row.quantity)} canEdit={canEdit} onSave={saveCount} type="number" widthCls="w-[5.5rem] min-w-[5.5rem] shrink-0" />
+      <td className="whitespace-nowrap px-2 py-2 font-semibold">{row.bin_location || "—"}</td>
+      <td className="whitespace-nowrap px-2 py-2">
+        <EditCell value={String(row.quantity)} canEdit={canEdit} onSave={saveCount} type="number" widthCls="w-16 min-w-[4rem] shrink-0" />
       </td>
-      <td className="whitespace-nowrap px-3 py-2 text-gray-700">{row.reserved}</td>
-      <td className="whitespace-nowrap px-3 py-2 font-semibold">{row.available}</td>
-      <td className="whitespace-nowrap px-3 py-2">
-        <EditCell value={row.reorder_point ? String(row.reorder_point) : ""} canEdit={canEdit} onSave={saveLevel} type="number" placeholder="none" widthCls="w-[5.5rem] min-w-[5.5rem] shrink-0" />
+      <td className="whitespace-nowrap px-2 py-2 text-gray-700">{row.reserved}</td>
+      <td className="whitespace-nowrap px-2 py-2 font-semibold">{row.available}</td>
+      <td className="whitespace-nowrap px-2 py-2">
+        <EditCell value={row.reorder_point ? String(row.reorder_point) : ""} canEdit={canEdit} onSave={saveLevel} type="number" placeholder="none" widthCls="w-16 min-w-[4rem] shrink-0" />
       </td>
-      {showShort && <td className="whitespace-nowrap px-3 py-2 font-semibold">{Math.max(0, (row.reorder_point ?? 0) - row.available)}</td>}
-      <td className="whitespace-nowrap px-3 py-2">
+      {showShort && <td className="whitespace-nowrap px-2 py-2 font-semibold">{Math.max(0, (row.reorder_point ?? 0) - row.available)}</td>}
+      <td className="whitespace-nowrap px-2 py-2">
         <span className="flex flex-wrap items-center gap-1 whitespace-nowrap">
           {row.oversold && <span className="rounded bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-800">OVERSOLD</span>}
           {out ? <Badge tone="amber">{backordered ? "Backordered" : "Out of stock"}</Badge> : low ? <Badge tone="amber">Low</Badge> : <Badge tone="green">Ok</Badge>}
@@ -500,13 +504,13 @@ function StockRow({
           <div className="mt-1 space-y-1 text-xs text-gray-600">
             <label className="flex items-center gap-1">
               <input type="checkbox" checked={onOrder} onChange={(e) => void toggleOnOrder(e.target.checked)} />
-              Backordered (on a PO)
+              Backordered
             </label>
             {onOrder && (
               <label className="flex items-center gap-1">
                 Expected
-                <input type="date" className={`${inputCls} w-36 py-0.5 text-xs`} value={date} onChange={(e) => void saveDate(e.target.value)} />
-                <span className="w-12 text-gray-500">{dateNote === "saving" ? "Saving…" : dateNote === "saved" ? "Saved" : ""}</span>
+                <input type="date" className={`${inputCls} w-32 py-0.5 text-xs`} value={date} onChange={(e) => void saveDate(e.target.value)} />
+                <span className="w-10 text-gray-500">{dateNote === "saving" ? "Saving…" : dateNote === "saved" ? "Saved" : ""}</span>
               </label>
             )}
           </div>
@@ -514,7 +518,7 @@ function StockRow({
         {!canEdit && onOrder && row.expected_date && <div className="mt-1 text-xs text-gray-600">Expected {row.expected_date}</div>}
       </td>
       {hasAction && (
-        <td className="whitespace-nowrap px-3 py-2">
+        <td className="whitespace-nowrap px-2 py-2">
           {canEdit && (
             <button type="button" className="text-xs text-red-700 underline disabled:opacity-40" disabled={busy} onClick={onRemove}>
               Remove
