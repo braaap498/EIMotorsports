@@ -8,7 +8,7 @@ import { useAccess } from "../AdminAccess";
 import ScanBox from "./ScanBox";
 import ScanSession from "./ScanSession";
 import WebOrderShip from "./WebOrderShip";
-import EbayOrderFlow, { type EbayPhase } from "./EbayOrderFlow";
+import EbayOrdersToShip from "./EbayOrdersToShip";
 import AmazonOrdersToShip from "./AmazonOrdersToShip";
 import AmazonAddressForm, { needsAddress } from "../AmazonAddressForm";
 import { ItemSoldCell, OrderNumberCell, ShipToCell, type ShipTo } from "../EbayOrderActions";
@@ -19,8 +19,8 @@ import { beep } from "./shared";
    - Filter by sales channel, or search by order #, customer, item, label, title or tracking number.
    - Open an order by clicking it or by scanning its order number. That marks it "being picked by <you>" for
      everyone else (kept alive while it is open, dropped when you go back, or after 10 minutes of silence).
-   - Website orders open the website pick screen; eBay orders open a step-by-step flow (pick and commit, then the label, then
-     Mark shipped; see EbayOrderFlow); Amazon orders open the scan-out screen plus the label / tracking controls. Orders that need a human look (short pick, oversold) are marked in red but stay in date order.
+   - Website orders open the website pick screen; eBay and Amazon orders open the scan-out screen plus the label / tracking
+     controls. Orders that need a human look (short pick, oversold) are marked in red but stay in date order.
    - URGENT orders (too big for our shelf and a big share of the distributor's stock, or nothing can fill them) are pinned
      above the list in red until a person approves a drop ship or chooses our own stock. Recording the choice does not
      place the distributor order. */
@@ -45,7 +45,7 @@ type Row = {
   urgent_reasons: string[];
   decision: { decision: "dropship" | "stock"; by: string; at: string } | null;
   ship: ShipTo | null; // eBay orders only: the shipping method the buyer paid for and where it goes
-  thumb: string | null; // main photo of the order's first part
+  thumb?: string | null; // main photo of the first part on the order
 };
 type Resp = { total: number; channels: string[]; items: Row[] };
 
@@ -73,8 +73,6 @@ export default function OrderQueue({ active }: { active: boolean }) {
   const [reloadKey, setReloadKey] = useState(0);
   // set after a pick is committed on an eBay / Amazon order: the order is NOT finished until its tracking is entered and it is marked shipped
   const [needsShip, setNeedsShip] = useState(false);
-  // where the open eBay order is (pick / label / done), so Back can warn when the parts are committed but it is not shipped
-  const [ebayPhase, setEbayPhase] = useState<EbayPhase | null>(null);
   const [deciding, setDeciding] = useState<string | null>(null);
   const { isAdmin } = useAccess();
   // eBay order numbers ticked for a bulk Mark picked / Release. Admins only; website orders are picked by scanning, so they have no tick box.
@@ -266,23 +264,10 @@ export default function OrderQueue({ active }: { active: boolean }) {
     openRef.current = null;
     setOpen(null);
     setNeedsShip(false);
-    setEbayPhase(null);
     setTakenBy(null);
     void api("/inventory/claims/release", { method: "POST", body: { channel: o.channel, order_ref: o.order_ref } }).catch(() => {});
     setTimeout(() => scanRef.current?.focus(), 0);
   }, []);
-
-  function leaveOrder() {
-    if (
-      open?.channel === "eBay" &&
-      ebayPhase === "label" &&
-      !window.confirm(
-        "The parts are committed, but this order is not shipped yet.\n\nIt will stay in the list as “Picked · needs tracking” so you can finish it later. Leave it now?"
-      )
-    )
-      return;
-    closeOrder();
-  }
 
   /** A scanned (or typed) order number opens that order; anything else just filters the list. */
   async function scanOrder(code: string) {
@@ -314,7 +299,7 @@ export default function OrderQueue({ active }: { active: boolean }) {
     return (
       <div className="space-y-4">
         <div className="flex flex-wrap items-center gap-3">
-          <button type="button" className={btn2Cls} onClick={leaveOrder}>
+          <button type="button" className={btn2Cls} onClick={closeOrder}>
             ← Back to all orders
           </button>
           <span className="flex items-center gap-2 text-sm text-gray-700">
@@ -328,7 +313,7 @@ export default function OrderQueue({ active }: { active: boolean }) {
             {takenBy} has taken this order over. Check with them before you commit anything, so you don’t both pick it.
           </Notice>
         )}
-        {needsShip && open.channel === "Amazon" && (
+        {needsShip && open.channel !== "Website" && (
           <Notice kind="info">
             <strong>Pick committed. This order is not finished.</strong> Enter the tracking number and press <strong>Mark shipped</strong> in the table
             below. It stays in the queue until you do. To abandon it instead, press Back to all orders.
@@ -336,8 +321,6 @@ export default function OrderQueue({ active }: { active: boolean }) {
         )}
         {open.channel === "Website" ? (
           <WebOrderShip active={active} embedded openNumber={open.order_ref} onClosed={closeOrder} />
-        ) : open.channel === "eBay" ? (
-          <EbayOrderFlow key={open.order_ref} active={active} orderRef={open.order_ref} onClose={closeOrder} onPhase={setEbayPhase} />
         ) : (
           <div className="space-y-6">
             <ScanSession
@@ -349,7 +332,11 @@ export default function OrderQueue({ active }: { active: boolean }) {
                 setNeedsShip(true);
               }}
             />
-            <AmazonOrdersToShip active={active} embedded initialQ={open.order_ref} reloadKey={reloadKey} onEmpty={closeOrder} />
+            {open.channel === "Amazon" ? (
+              <AmazonOrdersToShip active={active} embedded initialQ={open.order_ref} reloadKey={reloadKey} onEmpty={closeOrder} />
+            ) : (
+              <EbayOrdersToShip active={active} embedded initialQ={open.order_ref} reloadKey={reloadKey} onEmpty={closeOrder} />
+            )}
           </div>
         )}
       </div>
@@ -429,7 +416,7 @@ export default function OrderQueue({ active }: { active: boolean }) {
 
       <div className="overflow-x-auto rounded border border-gray-200 bg-white">
         {/* fixed column widths, sized for the longest content, so nothing shifts from page to page */}
-        <table className="w-full min-w-[114rem] table-fixed text-left text-sm">
+        <table className="w-full min-w-[109rem] table-fixed text-left text-sm">
           <colgroup>
             {isAdmin && <col className="w-[2.5rem]" />} {/* tick box (admin only) */}
             <col className="w-[7rem]" /> {/* Date (date, time under it) */}
@@ -440,7 +427,7 @@ export default function OrderQueue({ active }: { active: boolean }) {
             <col className="w-[5rem]" /> {/* Units */}
             <col className="w-[12rem]" /> {/* Fulfillment source */}
             <col className="w-[16rem]" /> {/* Status */}
-            <col className="w-[16rem]" /> {/* Being picked by (name, email under it) */}
+            <col className="w-[11rem]" /> {/* Being picked by (name, email under it): narrow so Item sold gets the room */}
           </colgroup>
           <thead className="bg-gray-50 text-xs uppercase text-gray-500">
             <tr>
@@ -599,8 +586,10 @@ export default function OrderQueue({ active }: { active: boolean }) {
                   <td className="whitespace-nowrap px-3 py-2">
                     {r.claimed_by ? (
                       <>
-                        <Badge tone="amber">{r.claimed_by}</Badge>
-                        {r.claimed_by_email && <div className="text-xs text-gray-500">{r.claimed_by_email}</div>}
+                        <div className="truncate" title={r.claimed_by}>
+                          <Badge tone="amber">{r.claimed_by}</Badge>
+                        </div>
+                        {r.claimed_by_email && <div className="truncate text-xs text-gray-500" title={r.claimed_by_email}>{r.claimed_by_email}</div>}
                       </>
                     ) : (
                       <span className="text-gray-400">—</span>
