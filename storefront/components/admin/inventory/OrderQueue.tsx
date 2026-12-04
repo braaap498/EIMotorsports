@@ -436,8 +436,9 @@ export default function OrderQueue({ active }: { active: boolean }) {
       )}
 
       <div className="overflow-x-auto rounded border border-gray-200 bg-white">
-        {/* fixed column widths, sized for the longest content, so nothing shifts from page to page */}
-        <table className="w-full min-w-[109rem] table-fixed text-left text-sm">
+        {/* Column widths are only a starting size. There is no minimum table width, so when the page is zoomed in or the window is
+            narrow the columns shrink and the text wraps onto more lines instead of pushing the last columns off the right edge. */}
+        <table className="w-full text-left text-sm">
           <colgroup>
             {isAdmin && <col className="w-[2.5rem]" />} {/* tick box (admin only) */}
             <col className="w-[7rem]" /> {/* Date (date, time under it) */}
@@ -466,15 +467,15 @@ export default function OrderQueue({ active }: { active: boolean }) {
                   />
                 </th>
               )}
-              <th className="whitespace-nowrap px-3 py-2">Date</th>
-              <th className="whitespace-nowrap px-3 py-2">Channel</th>
-              <th className="whitespace-nowrap px-3 py-2">Order #</th>
-              <th className="whitespace-nowrap px-3 py-2">Item sold</th>
-              <th className="whitespace-nowrap px-3 py-2">Ship via / Ship to</th>
-              <th className="whitespace-nowrap px-3 py-2">Units</th>
-              <th className="whitespace-nowrap px-3 py-2">Fulfillment source</th>
-              <th className="whitespace-nowrap px-3 py-2">Status</th>
-              <th className="whitespace-nowrap px-3 py-2">Being picked by</th>
+              <th className="px-3 py-2">Date</th>
+              <th className="px-3 py-2">Channel</th>
+              <th className="px-3 py-2">Order #</th>
+              <th className="px-3 py-2">Item sold</th>
+              <th className="px-3 py-2">Ship via / Ship to</th>
+              <th className="px-3 py-2">Units</th>
+              <th className="px-3 py-2">Fulfillment source</th>
+              <th className="px-3 py-2">Status</th>
+              <th className="px-3 py-2">Being picked by</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
@@ -511,7 +512,7 @@ export default function OrderQueue({ active }: { active: boolean }) {
                       )}
                     </td>
                   )}
-                  <td className={`whitespace-nowrap px-3 py-2 text-gray-600 ${r.urgent && !isAdmin ? "border-l-4 border-red-600" : ""}`}>
+                  <td className={`px-3 py-2 text-gray-600 ${r.urgent && !isAdmin ? "border-l-4 border-red-600" : ""}`}>
                     {r.placed_at ? (
                       <>
                         <div>{new Date(r.placed_at).toLocaleDateString()}</div>
@@ -524,10 +525,10 @@ export default function OrderQueue({ active }: { active: boolean }) {
                   <td className="px-3 py-2">
                     <Badge tone={r.channel === "Website" ? "blue" : r.channel === "Amazon" ? "green" : "amber"}>{r.channel}</Badge>
                   </td>
-                  <td className="px-3 py-2 font-medium">
+                  <td className="px-3 py-2 font-medium [&_.truncate]:overflow-visible [&_.truncate]:whitespace-normal [&_.truncate]:break-all">
                     <OrderNumberCell eio={r.eio} orderRef={r.order_ref} />
                   </td>
-                  <td className="px-3 py-2">
+                  <td className="px-3 py-2 [&_.truncate]:overflow-visible [&_.truncate]:whitespace-normal [&_.truncate]:break-words">
                     <ItemSoldCell title={r.summary ?? "(no title)"} titleText={r.summary} sku={r.ei_sku} label={r.custom_label} store={r.sub} thumb={r.thumb ?? null} />
                     {r.urgent_reasons.map((t) => (
                       <div key={t} className="whitespace-normal text-xs font-semibold text-red-800">
@@ -544,7 +545,7 @@ export default function OrderQueue({ active }: { active: boolean }) {
                     {r.ship ? <ShipToCell ship={r.ship} /> : <span className="text-gray-400">—</span>}
                   </td>
                   <td className="px-3 py-2">{r.units}</td>
-                  <td className="whitespace-nowrap px-3 py-2">
+                  <td className="px-3 py-2">
                     {r.fulfillment?.kind === "dropship" ? (
                       <>
                         <Badge tone="blue">{r.fulfillment.source}</Badge>
@@ -604,13 +605,13 @@ export default function OrderQueue({ active }: { active: boolean }) {
                       </div>
                     )}
                   </td>
-                  <td className="whitespace-nowrap px-3 py-2">
+                  <td className="px-3 py-2">
                     {r.claimed_by ? (
                       <>
-                        <div className="truncate" title={r.claimed_by}>
+                        <div className="break-words" title={r.claimed_by}>
                           <Badge tone="amber">{r.claimed_by}</Badge>
                         </div>
-                        {r.claimed_by_email && <div className="truncate text-xs text-gray-500" title={r.claimed_by_email}>{r.claimed_by_email}</div>}
+                        {r.claimed_by_email && <div className="break-all text-xs text-gray-500" title={r.claimed_by_email}>{r.claimed_by_email}</div>}
                       </>
                     ) : (
                       <span className="text-gray-400">—</span>
