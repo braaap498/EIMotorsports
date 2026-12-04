@@ -214,18 +214,21 @@ export function OrderShipControls({
   onPatch,
   onError,
   stacked = false,
+  startWaiting = false,
 }: {
   o: OrderLike;
   onPatch: (p: Patch) => void;
   onError: (msg: string) => void;
   /** Open-order screen: big Open eBay label button with Mark shipped under it, tracking last. The table rows keep the compact layout. */
   stacked?: boolean;
+  /** The eBay label page was just opened for this order by the parent (Skip picking): start watching for the tracking number as if Open eBay label had been pressed here. */
+  startWaiting?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
   // Set when Open eBay label is clicked: coming back to this tab then looks for the tracking number on eBay by itself.
-  const [waiting, setWaiting] = useState(false);
-  const [waitNote, setWaitNote] = useState("");
+  const [waiting, setWaiting] = useState(startWaiting);
+  const [waitNote, setWaitNote] = useState(startWaiting ? "Print the label on eBay, then come back here. The tracking number is picked up automatically." : "");
   const checking = useRef(false);
   const lastBack = useRef(0);
   const shipped = !!o.shipped_at_ebay;

@@ -24,6 +24,7 @@ const TONE: Record<string, "gray" | "green" | "amber" | "blue"> = {
   picked: "blue",
   released: "gray",
   label_opened: "amber",
+  pick_skipped: "amber",
   tracking_shipped: "green",
   cancelled: "gray",
 };
@@ -102,6 +103,7 @@ export default function OrderActivityLog({ active }: { active: boolean }) {
           <option value="">All actions</option>
           <option value="picked">Picked</option>
           <option value="label_opened">Label button pressed</option>
+          <option value="pick_skipped">Picking skipped</option>
           <option value="released">Released</option>
           <option value="tracking_shipped">Tracking entered / shipped</option>
           <option value="cancelled">Order cancelled</option>

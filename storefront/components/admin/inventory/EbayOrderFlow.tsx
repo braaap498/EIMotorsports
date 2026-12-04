@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errMsg } from "../../../lib/adminApi";
-import { Badge, Notice, btnCls } from "../ui";
+import { Badge, Notice, btn2Cls, btnCls } from "../ui";
 import {
+  ebayOrderUrl,
   LineStockButtons,
   OrderNumberCell,
   OrderShipControls,
@@ -22,6 +23,11 @@ import ScanSession from "./ScanSession";
      2. Open the eBay label and print it. Coming back to this tab picks up the tracking number by itself, and if eBay
         already shows the order as shipped it is finished without another click.
      3. Mark shipped (under the label button), with the tracking number, if it was not finished automatically.
+
+   Skip picking: an order that is not shipped yet has a small "Skip picking and open the eBay label" button under the scan
+   box, so someone in a hurry does not need to go round the website to eBay. It opens the label and moves to step 2 WITHOUT
+   committing the parts. They stay set aside, so the shelf count does not change; once the order is marked shipped it sits in
+   the list in green as "Shipped · waiting to be picked" until someone scans it out. The skip is written to the order activity log.
 
    Release (parts are still on the shelf and this sale should not hold stock) is not a normal way to finish an order, so it
    sits tucked away on the right, only while the parts have not been committed. After the commit the parts have left the
@@ -47,16 +53,21 @@ type Line = OrderLike & {
   ship_via_hub: boolean | null;
 };
 
-export type EbayPhase = "loading" | "pick" | "label" | "done" | "gone";
+/** "label" = parts committed, on to the label. "label_skipped" = on to the label with the parts NOT picked (Skip picking). */
+export type EbayPhase = "loading" | "pick" | "label" | "label_skipped" | "done" | "gone";
 
 function Steps({ phase }: { phase: EbayPhase }) {
-  const at = phase === "pick" ? 0 : phase === "label" ? 1 : phase === "done" ? 3 : -1;
-  const steps = ["1  Pick and commit the parts", "2  Open the eBay label and print it", "3  Mark shipped"];
+  const at = phase === "pick" ? 0 : phase === "label" || phase === "label_skipped" ? 1 : phase === "done" ? 3 : -1;
+  const steps = [
+    phase === "label_skipped" ? "1  Picking skipped" : "1  Pick and commit the parts",
+    "2  Open the eBay label and print it",
+    "3  Mark shipped",
+  ];
   return (
     <ol className="flex flex-wrap gap-2 text-sm">
       {steps.map((s, i) => {
         const done = i < at;
-        const current = i === at || (phase === "label" && i === 2);
+        const current = i === at || ((phase === "label" || phase === "label_skipped") && i === 2);
         return (
           <li
             key={s}
@@ -113,6 +124,8 @@ export default function EbayOrderFlow({
   const [lines, setLines] = useState<Line[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [shippedDone, setShippedDone] = useState(false);
+  // Skip picking was pressed: go on to the label with the parts still set aside (not committed)
+  const [skipped, setSkipped] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const backfilled = useRef(false);
   const phaseRef = useRef(onPhase);
@@ -155,7 +168,31 @@ export default function EbayOrderFlow({
   // items on the order that are not linked to a product: they cannot be scanned, so they would silently block the order
   const unlinked = toPick.filter((l) => !l.product_id);
   const order = lines[0];
-  const phase: EbayPhase = !loaded ? "loading" : shippedDone ? "done" : toPick.length > 0 ? "pick" : picked.length > 0 ? "label" : "gone";
+  const phase: EbayPhase = !loaded
+    ? "loading"
+    : shippedDone
+      ? "done"
+      : toPick.length > 0
+        ? skipped && !order?.shipped_at_ebay
+          ? "label_skipped"
+          : "pick"
+        : picked.length > 0
+          ? "label"
+          : "gone";
+  // Only an order that is not shipped yet has a label to open. One eBay already shows as shipped is picked here so the shelf count is right.
+  const canSkip = !!order && !order.shipped_at_ebay && !order.cancelled;
+
+  /** Skip picking: write it to the activity log, open the eBay label, and move to step 2. The parts stay set aside. */
+  function skipPicking() {
+    if (!order) return;
+    setMsg(null);
+    // window.open has to run inside the click, or the browser blocks it; if it is blocked the big Open eBay label button is right there.
+    window.open(ebayOrderUrl(order.ebay_order_id), "_blank", "noopener,noreferrer");
+    const body = { channel: "eBay", order_ref: order.ebay_order_id };
+    void api("/inventory/activity/pick-skipped", { method: "POST", body }).catch(() => {});
+    void api("/inventory/activity/label-opened", { method: "POST", body }).catch(() => {});
+    setSkipped(true);
+  }
 
   useEffect(() => {
     phaseRef.current?.(phase);
@@ -233,6 +270,18 @@ export default function EbayOrderFlow({
           )}
           <ScanSession mode="ship-other" strict active={active} initialReference={orderRef} onCommitted={() => void load()} />
 
+          {canSkip && (
+            <div className="flex flex-wrap items-center gap-3 rounded border border-gray-200 bg-gray-50 px-3 py-2">
+              <button type="button" className={`${btn2Cls} !px-3 !py-1.5 !text-sm`} onClick={skipPicking}>
+                Skip picking and open the eBay label
+              </button>
+              <span className="text-xs text-gray-600">
+                In a hurry? Opens the label now. The parts are <strong>not</strong> taken off the shelf count; the order stays in the list, in green,
+                until someone picks it.
+              </span>
+            </div>
+          )}
+
           {/* Release is not a normal way to finish an order: small, on the right, behind a click. */}
           <div className="flex justify-end">
             <details key={unlinked.length ? "open" : "closed"} open={unlinked.length > 0} className="max-w-md text-xs text-gray-600">
@@ -256,16 +305,38 @@ export default function EbayOrderFlow({
         </>
       )}
 
-      {phase === "label" && order && (
+      {(phase === "label" || phase === "label_skipped") && order && (
         <>
-          <Notice kind="success">
-            <strong>Parts committed.</strong> Next, open the eBay label and print it. When you come back here the tracking number is picked up
-            by itself. If it is not, press Mark shipped and enter it.
-          </Notice>
-          <ItemsList lines={picked} />
-          <OrderShipControls o={order} stacked onPatch={patchOrder} onError={setMsg} />
+          {phase === "label" ? (
+            <Notice kind="success">
+              <strong>Parts committed.</strong> Next, open the eBay label and print it. When you come back here the tracking number is picked up
+              by itself. If it is not, press Mark shipped and enter it.
+            </Notice>
+          ) : (
+            <Notice kind="info">
+              <strong>Picking skipped.</strong> The eBay label page was opened in a new tab. Print the label there, then come back here: the
+              tracking number is picked up by itself. If it is not, press Mark shipped and enter it. The parts have <strong>not</strong> been
+              taken off the shelf count.{" "}
+              <button type="button" className="underline" onClick={() => setSkipped(false)}>
+                Pick the parts now instead
+              </button>
+            </Notice>
+          )}
+          <ItemsList lines={phase === "label" ? picked : toPick} />
+          <OrderShipControls o={order} stacked startWaiting={phase === "label_skipped"} onPatch={patchOrder} onError={setMsg} />
           <p className="text-xs text-gray-500">
-            You can leave and come back. Until it is shipped the order stays in the Pick &amp; ship list as <Badge tone="blue">Picked · needs tracking</Badge>
+            You can leave and come back. Until it is shipped the order stays in the Pick &amp; ship list as{" "}
+            {phase === "label" ? (
+              <Badge tone="blue">Picked · needs tracking</Badge>
+            ) : (
+              <Badge tone="amber">To pick</Badge>
+            )}
+            {phase === "label_skipped" && (
+              <>
+                {" "}
+                and, once shipped, as <Badge tone="green">Shipped · waiting to be picked</Badge> until the parts are scanned out.
+              </>
+            )}
           </p>
         </>
       )}
@@ -273,7 +344,9 @@ export default function EbayOrderFlow({
       {phase === "done" && (
         <div className="space-y-3">
           <div className="rounded border-2 border-green-600 bg-green-50 px-4 py-3 text-green-900">
-            <div className="text-base font-semibold">✓ Shipped. This order is finished.</div>
+            <div className="text-base font-semibold">
+              {toPick.length > 0 ? "✓ Shipped. The parts still need to be picked." : "✓ Shipped. This order is finished."}
+            </div>
             {order?.tracking_number && (
               <div className="mt-1 text-sm">
                 {order.tracking_carrier ? `${order.tracking_carrier} ` : ""}
@@ -281,6 +354,12 @@ export default function EbayOrderFlow({
               </div>
             )}
           </div>
+          {toPick.length > 0 && (
+            <Notice kind="info">
+              Picking was skipped, so the parts are still counted on the shelf. This order stays in the Pick &amp; ship list in green (
+              <strong>Shipped · waiting to be picked</strong>) until someone scans the parts out.
+            </Notice>
+          )}
           <ItemsList lines={picked.length ? picked : lines} />
           <button type="button" className={btnCls} onClick={onClose}>
             Done: back to all orders

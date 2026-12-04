@@ -4,6 +4,7 @@ One row each time somebody does something to an order:
 
   picked           parts scanned/taken off the shelf for the order
   label_opened     pressed "Open eBay label" (we cannot see whether a label was actually bought on eBay)
+  pick_skipped     chose "Skip picking" on an eBay order and went straight to the label (the parts were NOT taken off the shelf count)
   released         an eBay line's parts were released (no longer set aside, shelf count unchanged)
   tracking_shipped tracking number entered and the order marked shipped (website and eBay)
   cancelled        a website order was cancelled (also filled in once, at startup, for website orders cancelled before this was logged)
@@ -40,6 +41,7 @@ router = APIRouter(prefix="/inventory/activity", tags=["admin-order-activity"], 
 ACTIONS = {
     "picked": "Picked",
     "label_opened": "Label button pressed",
+    "pick_skipped": "Picking skipped",
     "released": "Released",
     "tracking_shipped": "Tracking entered / shipped",
     "cancelled": "Order cancelled",
@@ -250,6 +252,17 @@ def label_opened(body: LabelIn, db: Session = Depends(get_db), user: AuthUser = 
     """Someone pressed the button that opens the shipping label page."""
     channel = body.channel if body.channel in CHANNELS else "eBay"
     log_action(db, user, "label_opened", channel, body.order_ref, "Opened the label page")
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/pick-skipped")
+@needs("inventory.ship")
+def pick_skipped(body: LabelIn, db: Session = Depends(get_db), user: AuthUser = Depends(current_user)):
+    """Someone chose to skip picking and go straight to the label. The parts stay set aside, so the shelf count is unchanged
+    until somebody picks the order later; this row is how a manager can see it happened and who did it."""
+    channel = body.channel if body.channel in CHANNELS else "eBay"
+    log_action(db, user, "pick_skipped", channel, body.order_ref, "Skipped picking; went straight to the label (parts not scanned out)")
     db.commit()
     return {"ok": True}
 

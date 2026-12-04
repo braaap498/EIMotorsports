@@ -20,7 +20,7 @@ import { beep } from "./shared";
    - Open an order by clicking it or by scanning its order number. That marks it "being picked by <you>" for
      everyone else (kept alive while it is open, dropped when you go back, or after 10 minutes of silence).
    - Website orders open the website pick screen; eBay orders open a step-by-step flow (pick and commit, then the label, then
-     Mark shipped; see EbayOrderFlow); Amazon orders open the scan-out screen plus the label / tracking controls. Orders that need a human look (short pick, oversold) are marked in red but stay in date order.
+     Mark shipped; Skip picking goes straight to the label; see EbayOrderFlow); Amazon orders open the scan-out screen plus the label / tracking controls. Orders that need a human look (short pick, oversold) are marked in red but stay in date order.
    - URGENT orders (too big for our shelf and a big share of the distributor's stock, or nothing can fill them) are pinned
      above the list in red until a person approves a drop ship or chooses our own stock. Recording the choice does not
      place the distributor order. */
@@ -278,6 +278,14 @@ export default function OrderQueue({ active }: { active: boolean }) {
       ebayPhase === "label" &&
       !window.confirm(
         "The parts are committed, but this order is not shipped yet.\n\nIt will stay in the list as “Picked · needs tracking” so you can finish it later. Leave it now?"
+      )
+    )
+      return;
+    if (
+      open?.channel === "eBay" &&
+      ebayPhase === "label_skipped" &&
+      !window.confirm(
+        "Picking was skipped, so the parts are still counted on the shelf, and this order is not shipped yet.\n\nIt will stay in the list as “To pick” so you can finish it later. Leave it now?"
       )
     )
       return;
