@@ -1827,12 +1827,34 @@ def claim_order(body: ClaimIn, db: Session = Depends(get_db), user: AuthUser = D
 @router.post("/claims/heartbeat")
 @needs("inventory.ship")
 def claim_heartbeat(body: ClaimIn, db: Session = Depends(get_db), user: AuthUser = Depends(current_user)):
-    """Called every minute while the order is open. Also re-takes a claim that lapsed (laptop asleep) if nobody
-    else grabbed it; held = false means someone else has it now."""
+    """Called every minute while the order is open. Keeps my claim alive, and also re-takes a claim that lapsed (laptop asleep)
+    if nobody else grabbed it; held = false means someone else has it now.
+
+    It NEVER makes a new claim. If there is no claim row, I let go of the order (Back was pressed) and this heartbeat was
+    still on its way: creating one here would bring my name back on an order nobody is working on, for the next 10 minutes."""
     _ensure_claims_table(db)
-    if _try_claim(db, body, user.email or user.user_id, False):
+    me = user.email or user.user_id
+    row = db.execute(
+        text(
+            f"""
+            update inventory_order_claims
+               set claimed_at = case when claimed_by = :me then claimed_at else now() end,
+                   claimed_by = :me,
+                   heartbeat_at = now()
+             where channel = :c and order_ref = :r
+               and (claimed_by = :me or heartbeat_at < now() - interval '{CLAIM_MINUTES} minutes')
+            returning claimed_by
+            """
+        ),
+        {"c": body.channel, "r": body.order_ref, "me": me},
+    ).first()
+    db.commit()
+    if row is not None:
         return {"held": True, "by": None}
-    return {"held": False, "by": _holder(db, body)}
+    holder = _holder(db, body)
+    if holder is None:
+        return {"held": True, "by": None}  # no claim at all: released, nothing to keep alive and nothing to warn about
+    return {"held": False, "by": holder}
 
 
 @router.post("/claims/release")

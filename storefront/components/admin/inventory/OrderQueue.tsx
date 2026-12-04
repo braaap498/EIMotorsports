@@ -123,6 +123,10 @@ export default function OrderQueue({ active }: { active: boolean }) {
     }
   }, [offset, q, channel]);
 
+  // The newest copy of load, for code that runs after a request finishes (it must not read an old list setup)
+  const loadRef = useRef(load);
+  loadRef.current = load;
+
   // Read the list when the tab is shown, and keep it fresh while nobody is working inside an order.
   useEffect(() => {
     if (!active || open) return;
@@ -268,7 +272,16 @@ export default function OrderQueue({ active }: { active: boolean }) {
     setNeedsShip(false);
     setEbayPhase(null);
     setTakenBy(null);
-    void api("/inventory/claims/release", { method: "POST", body: { channel: o.channel, order_ref: o.order_ref } }).catch(() => {});
+    /* Let go of the order, and only THEN re-read the list: reading it at the same moment can bring back the old "being picked by"
+       name. A failed release is tried once more, because a name left behind stays on the list for 10 minutes. */
+    const release = () => api("/inventory/claims/release", { method: "POST", body: { channel: o.channel, order_ref: o.order_ref } });
+    void release()
+      .catch(() => new Promise((res) => setTimeout(res, 1500)).then(release))
+      .catch(() => {})
+      .finally(() => {
+        setRows((prev) => prev.map((r) => (r.channel === o.channel && r.order_ref === o.order_ref ? { ...r, claimed_by: null, claimed_by_email: null } : r)));
+        void loadRef.current();
+      });
     setTimeout(() => scanRef.current?.focus(), 0);
   }, []);
 
