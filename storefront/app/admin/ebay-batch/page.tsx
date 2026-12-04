@@ -1,0 +1,521 @@
+"use client";
+
+import ClearableInput from "../../../components/admin/ClearableInput";
+import { Fragment, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { api, errMsg } from "../../../lib/adminApi";
+import { Badge, Notice, btnCls, btn2Cls, dangerCls, inputCls } from "../../../components/admin/ui";
+
+/* ------------------------------------------------------------------ types */
+
+type Product = { id: number; title: string; sku: string | null; custom_label: string | null; price: number | null; machines: number; listings: number; universal: boolean };
+type MoldListing = { store: string; status: string | null; item_id: string; title: string };
+type MoldDraft = { copy_id: number; store: string; title: string };
+type Mold = { store: string; item_id?: string; copy_id?: number; title: string };
+type Machine = { model_id: number; make: string; model: string; years: number[]; maybe_listed: boolean; draft_id: number | null };
+type Plan = { id: number; title: string; mpn: string; universal: boolean; no_year: number; machines: Machine[] };
+type TitleRow = { model_id: number; make: string; model: string; title: string; length: number; notes: string[] };
+type Created = { copy_id: number; model: string; title: string; compat_rows: number; notes: string[] };
+type CreateResp = {
+  batch_id: string;
+  created: Created[];
+  skipped: { model: string; reason: string; copy_id: number }[];
+  failed: { model: string; error: string }[];
+  warnings: string[];
+};
+type BatchDraft = {
+  id: number; status: string; store: string; new_item_id: string | null; product_id: number; product_title: string | null;
+  title: string; price: string | null; compat_rows: number; notes: string[]; machine: { make: string; model: string; years: number[] } | null; reviewed: boolean;
+};
+type BatchRow = { batch_id: string; drafts: number; reviewed: number; listed: number; last: string | null };
+
+const CHUNK = 25;
+
+function yearsText(ys: number[]): string {
+  const s = [...new Set(ys)].sort((a, b) => a - b);
+  const out: string[] = [];
+  let i = 0;
+  while (i < s.length) {
+    let j = i;
+    while (j + 1 < s.length && s[j + 1] === s[j] + 1) j++;
+    out.push(i === j ? `${s[i]}` : `${s[i]}-${s[j]}`);
+    i = j + 1;
+  }
+  return out.join(", ");
+}
+
+/* ------------------------------------------------------------ 1. choose */
+
+function Choose({ onStart, batches }: { onStart: (plans: Plan[], mold: Mold, showMpn: boolean) => void; batches: BatchRow[] }) {
+  const [q, setQ] = useState("");
+  const [found, setFound] = useState<Product[] | null>(null);
+  const [picked, setPicked] = useState<Map<number, Product>>(new Map());
+  const [mq, setMq] = useState("");
+  const [molds, setMolds] = useState<{ listings: MoldListing[]; drafts: MoldDraft[] } | null>(null);
+  const [mold, setMold] = useState<Mold | null>(null);
+  const [showMpn, setShowMpn] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function search() {
+    if (!q.trim()) return;
+    setError("");
+    try {
+      setFound((await api<{ products: Product[] }>(`/ebay-batch/products?q=${encodeURIComponent(q.trim())}`)).products);
+    } catch (e) {
+      setError(errMsg(e));
+    }
+  }
+  async function searchMold() {
+    if (!mq.trim()) return;
+    setError("");
+    try {
+      setMolds(await api(`/ebay-batch/molds?q=${encodeURIComponent(mq.trim())}`));
+    } catch (e) {
+      setError(errMsg(e));
+    }
+  }
+  function toggle(p: Product) {
+    const m = new Map(picked);
+    if (m.has(p.id)) m.delete(p.id);
+    else m.set(p.id, p);
+    setPicked(m);
+  }
+  function selectAll() {
+    const m = new Map(picked);
+    for (const p of found ?? []) if (!p.universal && p.machines > 0) m.set(p.id, p);
+    setPicked(m);
+  }
+  async function start() {
+    if (!mold) return;
+    setBusy(true);
+    setError("");
+    try {
+      const r = await api<{ products: Plan[] }>("/ebay-batch/plan", { method: "POST", body: { product_ids: [...picked.keys()] } });
+      onStart(r.products, mold, showMpn);
+    } catch (e) {
+      setError(errMsg(e));
+      setBusy(false);
+    }
+  }
+
+  const totalMachines = [...picked.values()].reduce((n, p) => n + p.machines, 0);
+
+  return (
+    <div className="space-y-8">
+      {batches.length > 0 && (
+        <section>
+          <h2 className="mb-2 text-sm font-semibold">Batches in progress</h2>
+          <ul className="divide-y divide-gray-200 rounded border border-gray-200 text-sm">
+            {batches.map((b) => (
+              <li key={b.batch_id} className="flex items-center justify-between gap-3 px-3 py-2">
+                <span>
+                  <span className="font-mono text-xs text-gray-500">{b.batch_id}</span> {b.drafts} drafts, {b.reviewed} reviewed
+                  {b.listed > 0 && `, ${b.listed} listed`}
+                </span>
+                <a className={btn2Cls} href={`/admin/ebay-batch?batch=${b.batch_id}`}>Review</a>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {error && <Notice kind="error">{error}</Notice>}
+
+      <section className="space-y-3">
+        <h2 className="text-sm font-semibold">1. Products that share a theme</h2>
+        <div className="flex gap-2">
+          <ClearableInput className={inputCls} value={q} onChange={(e) => setQ(e.target.value)} onClear={() => { setQ(""); setFound(null); }}
+            placeholder="Words from the title, SKU or custom label, e.g. snowmobile cover" onKeyDown={(e) => { if (e.key === "Enter") void search(); }} />
+          <button type="button" className={btn2Cls} onClick={() => void search()}>Search</button>
+        </div>
+        {found && (
+          <>
+            <div className="flex items-center gap-3 text-sm">
+              <span>{found.length} product{found.length === 1 ? "" : "s"}</span>
+              <button type="button" className={btn2Cls} onClick={selectAll}>Select all</button>
+              <button type="button" className={btn2Cls} onClick={() => setPicked(new Map())}>Clear</button>
+            </div>
+            <ul className="max-h-96 divide-y divide-gray-200 overflow-auto rounded border border-gray-200 text-sm">
+              {found.map((p) => {
+                const no = p.universal || p.machines === 0;
+                return (
+                  <li key={p.id} className={`flex items-start gap-3 px-3 py-2 ${no ? "opacity-50" : ""}`}>
+                    <input type="checkbox" className="mt-1" disabled={no} checked={picked.has(p.id)} onChange={() => toggle(p)} />
+                    <div className="min-w-0 flex-1">
+                      <div className="font-medium">{p.title}</div>
+                      <div className="text-xs text-gray-500">{p.sku ?? "—"} · label {p.custom_label ?? "—"} · {p.listings} eBay listing{p.listings === 1 ? "" : "s"}</div>
+                    </div>
+                    <Badge tone={no ? "gray" : "blue"}>{p.universal ? "universal" : `${p.machines} machine${p.machines === 1 ? "" : "s"}`}</Badge>
+                  </li>
+                );
+              })}
+            </ul>
+          </>
+        )}
+        {picked.size > 0 && <p className="text-sm text-gray-700">{picked.size} selected, about {totalMachines} drafts in all (before skipping any that look listed).</p>}
+      </section>
+
+      <section className="space-y-3">
+        <h2 className="text-sm font-semibold">2. The listing to use as the mold</h2>
+        <p className="text-xs text-gray-500">
+          Its category, shipping, return rules and policies are copied onto every draft. The store is the mold's store. An active, ended or draft listing works.
+        </p>
+        <div className="flex gap-2">
+          <ClearableInput className={inputCls} value={mq} onChange={(e) => setMq(e.target.value)} onClear={() => { setMq(""); setMolds(null); }}
+            placeholder="Words from a listing title" onKeyDown={(e) => { if (e.key === "Enter") void searchMold(); }} />
+          <button type="button" className={btn2Cls} onClick={() => void searchMold()}>Search</button>
+        </div>
+        {mold && (
+          <Notice kind="success">Mold: {mold.title} ({mold.store}{mold.item_id ? `, item ${mold.item_id}` : ", draft"})</Notice>
+        )}
+        {molds && (
+          <ul className="max-h-72 divide-y divide-gray-200 overflow-auto rounded border border-gray-200 text-sm">
+            {molds.listings.map((m) => (
+              <li key={m.item_id} className="flex items-center justify-between gap-3 px-3 py-2">
+                <span className="min-w-0">{m.title}<span className="ml-2 text-xs text-gray-500">{m.store} · {m.status ?? "?"} · {m.item_id}</span></span>
+                <button type="button" className={btn2Cls} onClick={() => setMold({ store: m.store, item_id: m.item_id, title: m.title })}>Use</button>
+              </li>
+            ))}
+            {molds.drafts.map((m) => (
+              <li key={`d${m.copy_id}`} className="flex items-center justify-between gap-3 px-3 py-2">
+                <span className="min-w-0">{m.title}<span className="ml-2 text-xs text-gray-500">{m.store} · draft</span></span>
+                <button type="button" className={btn2Cls} onClick={() => setMold({ store: m.store, copy_id: m.copy_id, title: m.title })}>Use</button>
+              </li>
+            ))}
+            {molds.listings.length + molds.drafts.length === 0 && <li className="px-3 py-2 text-gray-500">Nothing matches. Try fewer words.</li>}
+          </ul>
+        )}
+      </section>
+
+      <section className="space-y-2">
+        <h2 className="text-sm font-semibold">3. Manufacturer part number</h2>
+        <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" className="mt-1" checked={showMpn} onChange={(e) => setShowMpn(e.target.checked)} />
+          <span>Include the manufacturer part number in these listings (usually leave this off).</span>
+        </label>
+      </section>
+
+      <button type="button" className={btnCls} disabled={busy || picked.size === 0 || !mold} onClick={() => void start()}>
+        {busy ? "Reading the machines…" : "Start with the first product"}
+      </button>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------- 2. one product */
+
+function BuildProduct({
+  plan, index, total, mold, showMpn, batchId, onBatch, onNext,
+}: {
+  plan: Plan; index: number; total: number; mold: Mold; showMpn: boolean; batchId: string | null;
+  onBatch: (id: string) => void; onNext: () => void;
+}) {
+  const open = plan.machines.filter((m) => m.draft_id === null);
+  const [mode, setMode] = useState<"custom" | "product">("custom");
+  const [base, setBase] = useState("");
+  const [sel, setSel] = useState<Set<number>>(() => new Set(open.filter((m) => !m.maybe_listed).map((m) => m.model_id)));
+  const [titles, setTitles] = useState<TitleRow[]>([]);
+  const [tErr, setTErr] = useState("");
+  const [working, setWorking] = useState(false);
+  const [done, setDone] = useState<number | null>(null);
+  const [res, setRes] = useState<{ created: Created[]; skipped: CreateResp["skipped"]; failed: CreateResp["failed"]; warnings: string[] } | null>(null);
+  const [error, setError] = useState("");
+  const bid = useRef<string | null>(batchId);
+
+  const ids = useMemo(() => [...sel].sort((a, b) => a - b), [sel]);
+
+  useEffect(() => {
+    if (ids.length === 0 || (mode === "custom" && !base.trim())) { setTitles([]); setTErr(""); return; }
+    let live = true;
+    const t = setTimeout(async () => {
+      try {
+        const r = await api<{ titles: TitleRow[] }>("/ebay-batch/titles", { method: "POST", body: { product_id: plan.id, mode, base, show_mpn: showMpn, model_ids: ids } });
+        if (live) { setTitles(r.titles); setTErr(""); }
+      } catch (e) {
+        if (live) setTErr(errMsg(e));
+      }
+    }, 400);
+    return () => { live = false; clearTimeout(t); };
+  }, [plan.id, mode, base, showMpn, ids]);
+
+  async function make() {
+    setWorking(true);
+    setError("");
+    const all: NonNullable<typeof res> = { created: [], skipped: [], failed: [], warnings: [] };
+    try {
+      for (let i = 0; i < ids.length; i += CHUNK) {
+        setDone(i);
+        const r = await api<CreateResp>("/ebay-batch/create", {
+          method: "POST",
+          body: {
+            product_id: plan.id, store: mold.store, mold: { item_id: mold.item_id ?? null, copy_id: mold.copy_id ?? null },
+            mode, base, show_mpn: showMpn, model_ids: ids.slice(i, i + CHUNK), batch_id: bid.current,
+          },
+        });
+        bid.current = r.batch_id;
+        onBatch(r.batch_id);
+        all.created.push(...r.created); all.skipped.push(...r.skipped); all.failed.push(...r.failed);
+        for (const w of r.warnings) if (!all.warnings.includes(w)) all.warnings.push(w);
+        setRes({ ...all });
+      }
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setWorking(false);
+      setDone(null);
+      setRes({ ...all });
+    }
+  }
+
+  function toggle(id: number) {
+    const s = new Set(sel);
+    if (s.has(id)) s.delete(id);
+    else s.add(id);
+    setSel(s);
+  }
+
+  const finished = res !== null && !working;
+  const canMake = !working && !finished && ids.length > 0 && (mode === "product" || base.trim().length > 0);
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <p className="text-xs text-gray-500">Product {index + 1} of {total}</p>
+        <h2 className="text-lg font-semibold">{plan.title}</h2>
+        {showMpn === false && plan.mpn && <p className="text-xs text-gray-500">The part number {plan.mpn} is left out of the listings.</p>}
+      </div>
+
+      {plan.no_year > 0 && <Notice>{plan.no_year} fitment entr{plan.no_year === 1 ? "y has" : "ies have"} no year and will be left out.</Notice>}
+
+      <section className="space-y-2">
+        <h3 className="text-sm font-semibold">Title</h3>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="radio" checked={mode === "custom"} onChange={() => setMode("custom")} /> Use my own words
+        </label>
+        {mode === "custom" && (
+          <div className="ml-6 space-y-1">
+            <input className={inputCls} value={base} onChange={(e) => setBase(e.target.value)} disabled={working || finished}
+              placeholder="Recoil Rewind Starter Pull Start Full Assembly | Recoil Rewind Starter Pull Start Assembly | ... Assy" />
+            <p className="text-xs text-gray-500">
+              Each title becomes: make, model, your words, compact model (ZR580), years. Separate alternatives with | (longest first): the years are kept and a shorter
+              wording is used when it won't fit 80 characters. To control the order yourself use {"{make} {model} {compact} {years}"}.
+            </p>
+          </div>
+        )}
+        <label className="flex items-center gap-2 text-sm">
+          <input type="radio" checked={mode === "product"} onChange={() => setMode("product")} /> Use the product title: {plan.title}
+        </label>
+        {tErr && <Notice kind="error">{tErr}</Notice>}
+        {titles.length > 0 && (
+          <ul className="rounded border border-gray-200 bg-gray-50 p-3 text-sm">
+            {titles.map((t) => (
+              <li key={t.model_id} className="py-0.5">
+                {t.title} <span className={`text-xs ${t.length > 80 ? "text-red-600" : "text-gray-400"}`}>{t.length}</span>
+                {t.notes.map((n) => <span key={n} className="ml-2 text-xs text-amber-700">{n}</span>)}
+              </li>
+            ))}
+            {sel.size > titles.length && <li className="pt-1 text-xs text-gray-500">…and {sel.size - titles.length} more like these.</li>}
+          </ul>
+        )}
+      </section>
+
+      <section className="space-y-2">
+        <div className="flex items-center gap-3">
+          <h3 className="text-sm font-semibold">Machines ({sel.size} of {open.length} selected)</h3>
+          <button type="button" className={btn2Cls} disabled={working || finished} onClick={() => setSel(new Set(open.map((m) => m.model_id)))}>All</button>
+          <button type="button" className={btn2Cls} disabled={working || finished} onClick={() => setSel(new Set())}>None</button>
+        </div>
+        <ul className="max-h-80 divide-y divide-gray-200 overflow-auto rounded border border-gray-200 text-sm">
+          {plan.machines.map((m) => (
+            <li key={m.model_id} className="flex items-center gap-3 px-3 py-1.5">
+              <input type="checkbox" disabled={m.draft_id !== null || working || finished} checked={sel.has(m.model_id)} onChange={() => toggle(m.model_id)} />
+              <span className="min-w-0 flex-1">{m.make} {m.model} <span className="text-xs text-gray-500">{yearsText(m.years)}</span></span>
+              {m.draft_id !== null && <Badge tone="gray">already drafted</Badge>}
+              {m.maybe_listed && m.draft_id === null && <Badge tone="amber">may already be listed</Badge>}
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      {error && <Notice kind="error">{error}</Notice>}
+      {working && <Notice>Making drafts… {done ?? 0} of {ids.length} so far. Keep this page open.</Notice>}
+
+      {res && (
+        <div className="space-y-2">
+          <Notice kind={res.failed.length ? "error" : "success"}>
+            {res.created.length} draft{res.created.length === 1 ? "" : "s"} made{res.skipped.length ? `, ${res.skipped.length} skipped` : ""}
+            {res.failed.length ? `, ${res.failed.length} failed` : ""}.
+          </Notice>
+          {res.warnings.map((w) => <Notice key={w}>{w}</Notice>)}
+          {res.failed.map((f) => <Notice key={f.model} kind="error">{f.model}: {f.error}</Notice>)}
+          {res.created.filter((c) => c.compat_rows === 0).length > 0 && (
+            <Notice>{res.created.filter((c) => c.compat_rows === 0).length} draft(s) have no compatibility rows. They are flagged in the review.</Notice>
+          )}
+        </div>
+      )}
+
+      <div className="flex gap-2">
+        {!finished && <button type="button" className={btnCls} disabled={!canMake} onClick={() => void make()}>{working ? "Making…" : `Make ${ids.length} draft${ids.length === 1 ? "" : "s"}`}</button>}
+        <button type="button" className={finished ? btnCls : btn2Cls} disabled={working} onClick={onNext}>
+          {index + 1 < total ? (finished ? "Next product" : "Skip this product") : finished ? "Review the drafts" : "Skip and finish"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/* --------------------------------------------------------- 3. review */
+
+function Review({ batchId }: { batchId: string }) {
+  const [rows, setRows] = useState<BatchDraft[] | null>(null);
+  const [sel, setSel] = useState<Set<number>>(new Set());
+  const [error, setError] = useState("");
+  const [edit, setEdit] = useState<{ id: number; title: string } | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setRows((await api<{ drafts: BatchDraft[] }>(`/ebay-batch/batch/${batchId}`)).drafts);
+    } catch (e) {
+      setError(errMsg(e));
+    }
+  }, [batchId]);
+  useEffect(() => { void load(); }, [load]);
+
+  async function mark(ids: number[], reviewed: boolean) {
+    if (!ids.length) return;
+    try {
+      await api(`/ebay-batch/batch/${batchId}/reviewed`, { method: "POST", body: { copy_ids: ids, reviewed } });
+      await load();
+    } catch (e) { setError(errMsg(e)); }
+  }
+  async function del() {
+    if (!sel.size || !window.confirm(`Delete ${sel.size} draft${sel.size === 1 ? "" : "s"}? Nothing on eBay changes.`)) return;
+    try {
+      await api(`/ebay-batch/batch/${batchId}/delete`, { method: "POST", body: { copy_ids: [...sel] } });
+      setSel(new Set());
+      await load();
+    } catch (e) { setError(errMsg(e)); }
+  }
+  async function saveTitle() {
+    if (!edit) return;
+    try {
+      await api(`/ebay-copy/${edit.id}`, { method: "PUT", body: { title: edit.title } });
+      setEdit(null);
+      await load();
+    } catch (e) { setError(errMsg(e)); }
+  }
+
+  if (!rows) return error ? <Notice kind="error">{error}</Notice> : <p className="text-sm text-gray-500">Loading…</p>;
+  const drafts = rows.filter((r) => r.status === "draft");
+  const reviewed = drafts.filter((r) => r.reviewed).length;
+  const toggle = (id: number) => { const s = new Set(sel); if (s.has(id)) s.delete(id); else s.add(id); setSel(s); };
+  let lastProduct = -1;
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <h2 className="text-lg font-semibold">Review batch <span className="font-mono text-sm text-gray-500">{batchId}</span></h2>
+        <span className="text-sm text-gray-600">{reviewed} of {drafts.length} drafts reviewed</span>
+      </div>
+      <p className="text-xs text-gray-500">Nothing here is on eBay. Open a draft to check its details and use Preview and List there, one at a time.</p>
+      {error && <Notice kind="error">{error}</Notice>}
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={btn2Cls} onClick={() => setSel(new Set(drafts.map((r) => r.id)))}>Select all</button>
+        <button type="button" className={btn2Cls} onClick={() => setSel(new Set())}>Clear</button>
+        <button type="button" className={btn2Cls} disabled={!sel.size} onClick={() => void mark([...sel], true)}>Mark selected reviewed</button>
+        <button type="button" className={btn2Cls} disabled={!sel.size} onClick={() => void mark([...sel], false)}>Mark not reviewed</button>
+        <button type="button" className={dangerCls} disabled={!sel.size} onClick={() => void del()}>Delete selected</button>
+      </div>
+      <div className="overflow-x-auto rounded border border-gray-200">
+        <table className="w-full text-left text-sm">
+          <thead className="bg-gray-50 text-xs text-gray-600">
+            <tr><th className="w-8 p-2"></th><th className="p-2">Title</th><th className="p-2">Machine</th><th className="p-2">Compat rows</th><th className="p-2">State</th><th className="p-2"></th></tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => {
+              const head = r.product_id !== lastProduct;
+              lastProduct = r.product_id;
+              return (
+                <Fragment key={r.id}>
+                  {head && (
+                    <tr className="bg-gray-100"><td colSpan={6} className="px-2 py-1 text-xs font-semibold">{r.product_title ?? `Product ${r.product_id}`}</td></tr>
+                  )}
+                  <tr className="border-t border-gray-100 align-top">
+                    <td className="p-2"><input type="checkbox" disabled={r.status !== "draft"} checked={sel.has(r.id)} onChange={() => toggle(r.id)} /></td>
+                    <td className="min-w-72 p-2">
+                      {edit?.id === r.id ? (
+                        <div className="flex gap-2">
+                          <input className={inputCls} value={edit.title} onChange={(e) => setEdit({ id: r.id, title: e.target.value })} />
+                          <button type="button" className={btn2Cls} onClick={() => void saveTitle()}>Save</button>
+                          <button type="button" className={btn2Cls} onClick={() => setEdit(null)}>Cancel</button>
+                        </div>
+                      ) : (
+                        <button type="button" className="text-left hover:underline" disabled={r.status !== "draft"} onClick={() => setEdit({ id: r.id, title: r.title })}>
+                          {r.title} <span className={`text-xs ${r.title.length > 80 ? "text-red-600" : "text-gray-400"}`}>{r.title.length}</span>
+                        </button>
+                      )}
+                      {r.notes.length > 0 && <div className="text-xs text-amber-700">{r.notes[0]}{r.notes.length > 1 ? ` (+${r.notes.length - 1})` : ""}</div>}
+                    </td>
+                    <td className="p-2 text-xs text-gray-600">{r.machine ? `${r.machine.make} ${r.machine.model}, ${yearsText(r.machine.years)}` : ""}</td>
+                    <td className="p-2">{r.compat_rows === 0 ? <Badge tone="amber">none</Badge> : r.compat_rows}</td>
+                    <td className="p-2">
+                      {r.status !== "draft" ? <Badge tone="green">listed {r.new_item_id ?? ""}</Badge> : r.reviewed ? <Badge tone="green">reviewed</Badge> : <Badge>to review</Badge>}
+                    </td>
+                    <td className="p-2"><a className={btn2Cls} href={`/admin/ebay-copy?id=${r.id}`}>Open</a></td>
+                  </tr>
+                </Fragment>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------- page */
+
+function Inner() {
+  const params = useSearchParams();
+  const reviewId = params.get("batch");
+  const [plans, setPlans] = useState<Plan[] | null>(null);
+  const [mold, setMold] = useState<Mold | null>(null);
+  const [showMpn, setShowMpn] = useState(false);
+  const [idx, setIdx] = useState(0);
+  const [batchId, setBatchId] = useState<string | null>(null);
+  const [batches, setBatches] = useState<BatchRow[]>([]);
+
+  useEffect(() => {
+    if (reviewId || plans) return;
+    api<{ batches: BatchRow[] }>("/ebay-batch/batches").then((r) => setBatches(r.batches)).catch(() => setBatches([]));
+  }, [reviewId, plans]);
+
+  if (reviewId) return <Review batchId={reviewId} />;
+  if (plans && mold) {
+    if (idx >= plans.length) {
+      return batchId ? <Review batchId={batchId} /> : (
+        <div className="space-y-3">
+          <Notice>No drafts were made.</Notice>
+          <button type="button" className={btn2Cls} onClick={() => { setPlans(null); setIdx(0); }}>Start over</button>
+        </div>
+      );
+    }
+    return (
+      <BuildProduct key={plans[idx].id} plan={plans[idx]} index={idx} total={plans.length} mold={mold} showMpn={showMpn}
+        batchId={batchId} onBatch={setBatchId} onNext={() => setIdx(idx + 1)} />
+    );
+  }
+  return <Choose batches={batches} onStart={(p, m, mpn) => { setPlans(p); setMold(m); setShowMpn(mpn); setIdx(0); }} />;
+}
+
+export default function EbayBatchPage() {
+  return (
+    <div className="mx-auto max-w-4xl space-y-4 p-4">
+      <h1 className="text-xl font-semibold">Batch listings</h1>
+      <Suspense fallback={<p className="text-sm text-gray-500">Loading…</p>}>
+        <Inner />
+      </Suspense>
+    </div>
+  );
+}

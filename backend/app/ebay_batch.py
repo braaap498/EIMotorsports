@@ -1,0 +1,438 @@
+"""
+Batch eBay drafts: one DRAFT per machine (make + model) for each of many products, held for review before anything is listed.
+
+Mounted at /admin/ebay-batch/* (owner/admin only). It only BUILDS drafts, in the same table and shape as ebay_newdraft.py
+(ebay_listing_copies, status 'draft'), so the existing editor (/admin/ebay-copy?id=), the VerifyAddFixedPriceItem preview and the
+list step in ebay_copy.py are the only way a draft goes live. Nothing is sent to eBay here except reads (GetItem on the mold).
+
+  GET  /products?q=            products matching every word, with how many machines each fits
+  GET  /molds?q=               existing listings (active, ended, ...) and drafts that can be the mold
+  POST /plan                   {product_ids}  each product's machines and years, which look already listed or drafted
+  POST /titles                 {product_id, mode, base, show_mpn, model_ids?}  sample titles, nothing saved
+  POST /create                 {product_id, store, mold, mode, base, show_mpn, model_ids, batch_id?}  save up to 25 drafts
+  GET  /batches                recent batches
+  GET  /batch/{batch_id}       the drafts of a batch, for the review screen
+  POST /batch/{batch_id}/reviewed  {copy_ids, reviewed}
+  POST /batch/{batch_id}/delete    {copy_ids}  delete drafts of the batch that are still drafts
+
+The mold is an existing listing (or a draft) of ANY product. It supplies what is the same for every listing: category, shipping and
+return rules or business policies, location, handling time, store categories, best-offer setting. The product supplies the rest
+(description, photos, item specifics, price, custom label). Per machine only these change: the title, the Fits line of the
+description, and the compatibility table (only this machine's rows, all its years).
+
+The manufacturer part number is left out of the draft (not as MPN, not as an item specific, not in a title made from the product
+title) unless show_mpn is true.
+"""
+import json
+import logging
+import re
+import time
+import uuid
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from app.auth import AuthUser, require_admin
+from app.database import get_db
+from app.ebay_batch_text import add_fit_line, build_title, swap_fit_line, years_line
+from app.ebay_copy import NO_TABLE, _extras, _has_profiles, _has_terms, _terms_problem
+from app.ebay_edit import ITEM_RE, _money, _read_item
+from app.ebay_newdraft import (_COPIED, _DIG, MAX_COMPAT_ROWS, _brand_for, _fitment_rows, _photos_of, _remember_brand,
+                               _specifics_of, condition_id)
+from app.ebay_oauth import _store_row
+
+log = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/ebay-batch", tags=["admin-ebay-batch"], dependencies=[Depends(require_admin)])
+
+MAX_PER_CALL = 25      # drafts made by one /create call (each reads eBay's vehicle lists)
+MOLD_TTL = 600         # seconds a mold read from eBay is reused
+_mold_cache: dict = {}
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(s or "").lower())
+
+
+def _words(q: str) -> list[str]:
+    return [w for w in re.split(r"\s+", (q or "").strip()) if w][:8]
+
+
+# --------------------------------------------------------------------------
+# finding products and a mold
+# --------------------------------------------------------------------------
+@router.get("/products")
+def find_products(q: str = "", db: Session = Depends(get_db)):
+    ws = _words(q)
+    if not ws:
+        return {"products": []}
+    params = {f"w{i}": f"%{w}%" for i, w in enumerate(ws)}
+    cond = " and ".join(f"(p.title ilike :w{i} or p.sku_display ilike :w{i} or p.custom_label_sku ilike :w{i})" for i in range(len(ws)))
+    rows = db.execute(
+        text(
+            f"""
+            select p.id, p.title, p.sku_display, p.custom_label_sku, p.list_price, p.is_universal, p.fitment_exempt,
+              (select count(distinct coalesce(vmo.parent_model_id, vmo.id))
+                 from product_fitment pf join vehicles v on v.id = pf.vehicle_id join vehicle_models vmo on vmo.id = v.model_id
+                where pf.product_id = p.id) as machines,
+              (select count(*) from channel_listings cl where cl.product_id = p.id and {_DIG} <> '') as listings
+            from products p where {cond}
+            order by p.title limit 300
+            """
+        ), params,
+    ).all()
+    return {"products": [
+        {"id": r.id, "title": r.title, "sku": r.sku_display, "custom_label": r.custom_label_sku,
+         "price": float(r.list_price) if r.list_price is not None else None, "machines": int(r.machines or 0),
+         "listings": int(r.listings or 0), "universal": bool(r.is_universal or r.fitment_exempt)}
+        for r in rows]}
+
+
+@router.get("/molds")
+def find_molds(q: str = "", db: Session = Depends(get_db)):
+    ws = _words(q)
+    if not ws:
+        return {"listings": [], "drafts": []}
+    params = {f"w{i}": f"%{w}%" for i, w in enumerate(ws)}
+    cond = " and ".join(f"coalesce(r.title, a.title, p.title) ilike :w{i}" for i in range(len(ws)))
+    rows = db.execute(
+        text(
+            f"""
+            select * from (
+              select distinct on ({_DIG}) cl.store, cl.status, {_DIG} as item_id,
+                     coalesce(r.title, a.title, p.title) as title, cl.id as clid
+              from channel_listings cl join products p on p.id = cl.product_id
+              left join ebay_report_rows r on r.item_id = {_DIG}
+              left join ebay_api_details a on a.item_id = {_DIG}
+              where {_DIG} <> '' and {cond}
+              order by {_DIG}, cl.id desc
+            ) x order by (lower(coalesce(status, '')) = 'active') desc, clid desc limit 40
+            """
+        ), params,
+    ).all()
+    drafts = []
+    try:
+        dc = " and ".join(f"(data->>'title') ilike :w{i}" for i in range(len(ws)))
+        drafts = [{"copy_id": r.id, "store": r.store, "title": r.title or ""} for r in db.execute(
+            text(f"select id, store, data->>'title' as title from ebay_listing_copies where status = 'draft' and coalesce(store, '') <> '' and {dc} "
+                 "order by updated_at desc limit 15"), params).all()]
+    except Exception:
+        db.rollback()
+    return {"listings": [{"store": r.store, "status": r.status, "item_id": r.item_id, "title": r.title} for r in rows], "drafts": drafts}
+
+
+# --------------------------------------------------------------------------
+# machines of a product
+# --------------------------------------------------------------------------
+def _machines(rows) -> tuple[list[dict], int]:
+    """[{model_id, make, model, years, rows}] one per make + model (a submodel counts under its parent), and how many rows had no year."""
+    groups: dict[int, dict] = {}
+    no_year = 0
+    for r in rows:
+        if r.year is None:
+            no_year += 1
+            continue
+        g = groups.setdefault(int(r.model_id), {"model_id": int(r.model_id), "make": r.make, "model": r.model, "years": set(), "rows": []})
+        g["years"].add(int(r.year))
+        g["rows"].append(r)
+    out = [{**g, "years": sorted(g["years"])} for g in groups.values()]
+    out.sort(key=lambda g: (str(g["make"]).lower(), str(g["model"]).lower()))
+    return out, no_year
+
+
+def _listing_titles(db: Session, product_id: int) -> list[str]:
+    rows = db.execute(
+        text(f"select coalesce(r.title, a.title) as t from channel_listings cl left join ebay_report_rows r on r.item_id = {_DIG} "
+             f"left join ebay_api_details a on a.item_id = {_DIG} where cl.product_id = :p and {_DIG} <> ''"), {"p": product_id}).all()
+    return [r.t for r in rows if r.t]
+
+
+def _drafted_models(db: Session, product_id: int) -> dict[int, int]:
+    try:
+        rows = db.execute(
+            text("select cast(data->>'machine_model_id' as bigint) as m, id from ebay_listing_copies "
+                 "where product_id = :p and status = 'draft' and data->>'machine_model_id' is not null"), {"p": product_id}).all()
+    except Exception:
+        db.rollback()
+        return {}
+    return {int(r.m): int(r.id) for r in rows}
+
+
+class PlanIn(BaseModel):
+    product_ids: list[int] = Field(min_length=1, max_length=60)
+
+
+@router.post("/plan")
+def plan(body: PlanIn, db: Session = Depends(get_db)):
+    out = []
+    for pid in body.product_ids:
+        p = db.execute(text("select id, title, manufacturer_part_number as mpn, is_universal, fitment_exempt from products where id = :p"), {"p": pid}).first()
+        if not p:
+            continue
+        ms, no_year = _machines(_fitment_rows(db, pid))
+        titles = [_norm(t) for t in _listing_titles(db, pid)]
+        drafted = _drafted_models(db, pid)
+        out.append({
+            "id": p.id, "title": p.title, "mpn": p.mpn or "", "universal": bool(p.is_universal or p.fitment_exempt), "no_year": no_year,
+            "machines": [{"model_id": m["model_id"], "make": m["make"], "model": m["model"], "years": m["years"],
+                          "maybe_listed": any(_norm(f"{m['make']}{m['model']}") in t for t in titles),
+                          "draft_id": drafted.get(m["model_id"])} for m in ms],
+        })
+    return {"products": out}
+
+
+# --------------------------------------------------------------------------
+# titles
+# --------------------------------------------------------------------------
+class TitleIn(BaseModel):
+    product_id: int
+    mode: str = "custom"           # "custom": the text typed for this product; "product": the product's own title
+    base: str = ""
+    show_mpn: bool = False
+    model_ids: Optional[list[int]] = None
+
+
+def _title_base(p, mode: str, base: str, show_mpn: bool) -> tuple[str, list[str]]:
+    text_ = (p.title or "") if mode == "product" else (base or "")
+    remove = [] if show_mpn else [p.mpn or ""]
+    return text_, remove
+
+
+@router.post("/titles")
+def titles(body: TitleIn, db: Session = Depends(get_db)):
+    p = db.execute(text("select id, title, manufacturer_part_number as mpn from products where id = :p"), {"p": body.product_id}).first()
+    if not p:
+        raise HTTPException(404, "That product does not exist.")
+    if body.mode != "product" and not body.base.strip():
+        raise HTTPException(400, "Type the title words for this product, or use the product title.")
+    ms, _ = _machines(_fitment_rows(db, body.product_id))
+    if body.model_ids is not None:
+        ms = [m for m in ms if m["model_id"] in set(body.model_ids)]
+    base, remove = _title_base(p, body.mode, body.base, body.show_mpn)
+    out = []
+    for m in ms[:12]:
+        t, notes = build_title(m["make"], m["model"], m["years"], base, remove)
+        out.append({"model_id": m["model_id"], "make": m["make"], "model": m["model"], "title": t, "length": len(t), "notes": notes})
+    return {"titles": out, "machines": len(ms)}
+
+
+# --------------------------------------------------------------------------
+# the mold
+# --------------------------------------------------------------------------
+class MoldIn(BaseModel):
+    item_id: Optional[str] = None    # an eBay listing (active, ended, ...) in the store
+    copy_id: Optional[int] = None    # or a draft that already has its store and category
+
+
+def _settings_from_extras(ex: dict) -> dict:
+    s = {k: ex.get(k) or ({} if k in ("shipping", "returns") else [] if k in ("payment_methods", "ship_to") else "") for k in _COPIED}
+    s["best_offer"] = bool(ex.get("best_offer"))
+    s["condition_id"] = ex.get("condition_id") or ""
+    s["site"] = ex.get("site") or ""
+    return s
+
+
+def _load_mold(db: Session, store: str, mold: MoldIn) -> tuple[str, dict, str]:
+    """(store key, settings copied onto every draft, the mold's item number). Read from eBay once, then reused for MOLD_TTL seconds."""
+    row = _store_row(db, store)
+    if mold.copy_id:
+        key = (row.store.lower(), f"c{mold.copy_id}")
+    elif mold.item_id and ITEM_RE.fullmatch(mold.item_id.strip()):
+        key = (row.store.lower(), mold.item_id.strip())
+    else:
+        raise HTTPException(400, "Pick a listing or draft to use as the mold.")
+    hit = _mold_cache.get(key)
+    if hit and time.time() - hit[0] < MOLD_TTL:
+        return row.store, hit[1], hit[2]
+    if mold.copy_id:
+        r = db.execute(text("select store, status, data from ebay_listing_copies where id = :i"), {"i": mold.copy_id}).first()
+        if not r:
+            raise HTTPException(404, "That draft no longer exists.")
+        if (r.store or "").lower() != row.store.lower():
+            raise HTTPException(409, f"That draft is for store {r.store or '(none)'}, not {row.store}.")
+        d = r.data or {}
+        if not d.get("category_id"):
+            raise HTTPException(409, "That draft has no category yet. Open it and choose its store first, or pick a listing instead.")
+        settings = {k: d.get(k) or ({} if k in ("shipping", "returns") else [] if k in ("payment_methods", "ship_to") else "") for k in _COPIED}
+        settings.update({"best_offer": bool(d.get("best_offer")), "condition_id": d.get("condition_id") or "", "site": d.get("site") or ""})
+        item = ""
+    else:
+        item = mold.item_id.strip()
+        src = _read_item(db, row.store, item)
+        if src["has_variations"] or src["listing_type"] not in ("FixedPriceItem", "StoresFixedPrice"):
+            raise HTTPException(409, f"Item {item} has variations or is not fixed price, so it cannot be a mold.")
+        ex = _extras(db, row.store, item)
+        if not ex["category_id"]:
+            raise HTTPException(409, f"Item {item} has no category.")
+        if _terms_problem(ex):
+            raise HTTPException(409, f"Item {item} uses calculated shipping, so it cannot be a mold.")
+        if not _has_profiles(ex) and not _has_terms(ex):
+            raise HTTPException(409, f"Item {item} has no shipping services and return rules (and no business policies).")
+        settings = _settings_from_extras(ex)
+    _mold_cache[key] = (time.time(), settings, item)
+    return row.store, settings, item
+
+
+# --------------------------------------------------------------------------
+# making the drafts
+# --------------------------------------------------------------------------
+class CreateIn(BaseModel):
+    product_id: int
+    store: str
+    mold: MoldIn
+    mode: str = "custom"
+    base: str = ""
+    show_mpn: bool = False
+    model_ids: list[int] = Field(min_length=1, max_length=MAX_PER_CALL)
+    batch_id: Optional[str] = None
+
+
+@router.post("/create")
+def create(body: CreateIn, db: Session = Depends(get_db), user: AuthUser = Depends(require_admin)):
+    j = db.execute(text("select to_jsonb(p) as j from products p where p.id = :p"), {"p": body.product_id}).scalar()
+    if not j:
+        raise HTTPException(404, "That product does not exist.")
+    if j.get("is_universal") or j.get("fitment_exempt"):
+        raise HTTPException(409, "This product is universal or exempt from fitment, so it has no machines to make listings for.")
+    if body.mode != "product" and not body.base.strip():
+        raise HTTPException(400, "Type the title words for this product, or use the product title.")
+    photos = _photos_of(db, body.product_id)
+    if not photos:
+        raise HTTPException(409, "The product has no photos yet. eBay needs at least one.")
+    store, settings, mold_item = _load_mold(db, body.store, body.mold)
+
+    brand = _brand_for(db, body.product_id)
+    _remember_brand(db, body.product_id, brand)
+    mpn = (j.get("manufacturer_part_number") or "").strip() if body.show_mpn else ""
+    specifics = _specifics_of(db, body.product_id, brand, mpn, body.show_mpn)
+    description = (j.get("description") or "").strip()
+    price = ""
+    if j.get("list_price") is not None:
+        try:
+            price = str(_money(str(j["list_price"])))
+        except HTTPException:
+            price = ""
+    dropship = bool(db.execute(text("select exists (select 1 from product_kit_parts k where k.product_id = :p and k.supplier_item_id is not null)"),
+                               {"p": body.product_id}).scalar())
+    base, remove = _title_base(type("P", (), {"title": j.get("title"), "mpn": j.get("manufacturer_part_number")}), body.mode, body.base, body.show_mpn)
+    batch_id = body.batch_id or uuid.uuid4().hex[:12]
+    category_id = settings.get("category_id")
+    machines, _ = _machines(_fitment_rows(db, body.product_id))
+    want = set(body.model_ids)
+    drafted = _drafted_models(db, body.product_id)
+    from app.ebay_vocab import convert_with_ebay
+
+    created, skipped, failed = [], [], []
+    for m in machines:
+        if m["model_id"] not in want:
+            continue
+        name = f"{m['make']} {m['model']}"
+        if m["model_id"] in drafted:
+            skipped.append({"model": name, "reason": "already has a draft", "copy_id": drafted[m["model_id"]]})
+            continue
+        try:
+            title, tnotes = build_title(m["make"], m["model"], m["years"], base, remove)
+            line = f"{years_line(m['years'])} {m['make']} {m['model']}"
+            desc, found = swap_fit_line(description, line)
+            notes = list(tnotes)
+            if not description:
+                desc = f"<p>{title}</p><div><b>Fits:</b> {line}</div>"
+            elif not found:
+                desc = add_fit_line(description, line)
+                notes.append("The description had no Fits line, so one was added.")
+            compat, cnotes = [], []
+            try:
+                compat, cnotes = convert_with_ebay(db, body.product_id, category_id, rows=m["rows"])
+            except Exception as e:
+                db.rollback()
+                cnotes = [f"eBay's vehicle list could not be read: {getattr(e, 'detail', None) or getattr(e, 'message', None) or e}"]
+            compat = compat[:MAX_COMPAT_ROWS]
+            data = {
+                **settings,
+                "title": title, "description": desc, "price": price, "sku": (j.get("custom_label_sku") or "").strip(),
+                "photos": photos, "original_photos": photos, "item_specifics": specifics,
+                "condition_id": condition_id(j.get("condition")) or settings.get("condition_id") or "", "condition_note": "",
+                "compat": compat, "compat_notes": cnotes + notes, "compat_edited": True,
+                "brand": brand, "mpn": mpn, "show_mpn": bool(body.show_mpn), "dropship": dropship,
+                "product_category_id": j.get("category_id"), "model_item_id": mold_item,
+                "best_offer_accept": "", "best_offer_decline": "",
+                "batch_id": batch_id, "batch_reviewed": False, "machine_model_id": m["model_id"],
+                "machine": {"make": m["make"], "model": m["model"], "years": m["years"]},
+            }
+            new_id = db.execute(
+                text("insert into ebay_listing_copies (store, source_item_id, product_id, status, data, created_by) "
+                     "values (:s, '', :p, 'draft', cast(:d as jsonb), :u) returning id"),
+                {"s": store, "p": body.product_id, "d": json.dumps(data), "u": user.email or user.user_id},
+            ).scalar()
+            db.commit()
+            created.append({"copy_id": new_id, "model": name, "title": title, "compat_rows": len(compat), "notes": cnotes + notes})
+        except HTTPException:
+            raise
+        except Exception as e:
+            db.rollback()
+            log.exception("batch draft failed for product %s, %s", body.product_id, name)
+            msg = str(e.__cause__ or e)[:200]
+            failed.append({"model": name, "error": msg + (f" {NO_TABLE}" if "ebay_listing_copies" in msg else "")})
+    warnings = [] if price else ["The product has no price. Enter one on each draft."]
+    return {"batch_id": batch_id, "created": created, "skipped": skipped, "failed": failed, "warnings": warnings}
+
+
+# --------------------------------------------------------------------------
+# review
+# --------------------------------------------------------------------------
+@router.get("/batches")
+def batches(db: Session = Depends(get_db)):
+    try:
+        rows = db.execute(
+            text("select data->>'batch_id' as b, count(*) as n, "
+                 "count(*) filter (where data->>'batch_reviewed' = 'true') as reviewed, "
+                 "count(*) filter (where status <> 'draft') as listed, max(updated_at) as last "
+                 "from ebay_listing_copies where data->>'batch_id' is not null group by 1 order by max(updated_at) desc limit 20")).all()
+    except Exception:
+        db.rollback()
+        return {"batches": []}
+    return {"batches": [{"batch_id": r.b, "drafts": int(r.n), "reviewed": int(r.reviewed), "listed": int(r.listed),
+                         "last": r.last.isoformat() if r.last else None} for r in rows]}
+
+
+@router.get("/batch/{batch_id}")
+def batch(batch_id: str, db: Session = Depends(get_db)):
+    rows = db.execute(
+        text("select c.id, c.status, c.store, c.new_item_id, c.product_id, p.title as product_title, c.data->>'title' as title, c.data->>'price' as price, "
+             "coalesce(jsonb_array_length(case when jsonb_typeof(c.data->'compat') = 'array' then c.data->'compat' else cast('[]' as jsonb) end), 0) as compat_rows, "
+             "c.data->'compat_notes' as notes, c.data->'machine' as machine, c.data->>'batch_reviewed' as reviewed "
+             "from ebay_listing_copies c left join products p on p.id = c.product_id "
+             "where c.data->>'batch_id' = :b order by p.title, c.data->'machine'->>'make', c.data->'machine'->>'model'"), {"b": batch_id}).all()
+    if not rows:
+        raise HTTPException(404, "No drafts were found for that batch.")
+    return {"batch_id": batch_id, "drafts": [
+        {"id": r.id, "status": r.status, "store": r.store, "new_item_id": r.new_item_id, "product_id": r.product_id,
+         "product_title": r.product_title, "title": r.title or "", "price": r.price, "compat_rows": int(r.compat_rows or 0),
+         "notes": r.notes if isinstance(r.notes, list) else [], "machine": r.machine, "reviewed": r.reviewed == "true"} for r in rows]}
+
+
+class IdsIn(BaseModel):
+    copy_ids: list[int] = Field(min_length=1, max_length=500)
+    reviewed: bool = True
+
+
+@router.post("/batch/{batch_id}/reviewed")
+def mark_reviewed(batch_id: str, body: IdsIn, db: Session = Depends(get_db)):
+    r = db.execute(
+        text("update ebay_listing_copies set data = jsonb_set(data, '{batch_reviewed}', to_jsonb(cast(:r as boolean))), updated_at = now() "
+             "where id = any(cast(:ids as bigint[])) and data->>'batch_id' = :b and status = 'draft'"),
+        {"r": body.reviewed, "ids": body.copy_ids, "b": batch_id})
+    db.commit()
+    return {"updated": r.rowcount}
+
+
+@router.post("/batch/{batch_id}/delete")
+def delete_drafts(batch_id: str, body: IdsIn, db: Session = Depends(get_db)):
+    r = db.execute(
+        text("delete from ebay_listing_copies where id = any(cast(:ids as bigint[])) and data->>'batch_id' = :b and status = 'draft'"),
+        {"ids": body.copy_ids, "b": batch_id})
+    db.commit()
+    return {"deleted": r.rowcount}

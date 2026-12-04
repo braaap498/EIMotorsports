@@ -34,6 +34,7 @@ from app.ebay_oauth import router as ebay_oauth_router
 from app import amazon_analytics, amazon_buybox, amazon_core, amazon_finances, amazon_listings, amazon_new, amazon_sales
 from app.ebay_copy import router as ebay_copy_router
 from app.ebay_newdraft import router as ebay_newdraft_router
+from app.ebay_batch import router as ebay_batch_router
 from app.ebay_lookup import router as ebay_lookup_router
 from app.ebay_edit import router as ebay_edit_router
 from app.ebay_sm_label import router as ebay_sm_label_router
@@ -162,6 +163,7 @@ admin_router.include_router(ebay_sm_label_router)
 admin_router.include_router(ebay_vocab_router)
 admin_router.include_router(ebay_copy_router)
 admin_router.include_router(ebay_newdraft_router)
+admin_router.include_router(ebay_batch_router)
 admin_router.include_router(ebay_lookup_router)
 admin_router.include_router(ebay_sales_router)
 admin_router.include_router(ebay_ship_router)
