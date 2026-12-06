@@ -400,13 +400,34 @@ function ProductsTab({ avail, setMsg }: { avail: Avail | null; setMsg: (m: { kin
           const n = it.listings.filter((l) => l.active !== false).length; // ended listings cannot be drop shipped
           return (
             <div key={it.product_id} className="rounded border border-gray-200 bg-white text-sm">
-              <button type="button" className="flex w-full items-start gap-2 p-3 text-left" onClick={() => toggleOpen(it.product_id)} aria-expanded={isOpen}>
+              <div
+                role="button"
+                tabIndex={0}
+                className="flex w-full cursor-pointer items-start gap-2 p-3 text-left"
+                aria-expanded={isOpen}
+                onClick={() => {
+                  if (window.getSelection()?.toString()) return; // text was just selected to copy: do not open or close the row
+                  toggleOpen(it.product_id);
+                }}
+                onKeyDown={(e) => {
+                  if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+                    e.preventDefault();
+                    toggleOpen(it.product_id);
+                  }
+                }}
+              >
                 <span className="mt-0.5 w-4 text-gray-500">{isOpen ? "▾" : "▸"}</span>
                 <span className="min-w-0 flex-1">
                   <span className="block font-medium">{it.title}</span>
                   <span className="block text-xs text-gray-500">
-                    {it.sku}
-                    {it.custom_label ? ` · ${it.custom_label}` : ""} · shelf {it.on_hand} · distributor {it.distributor}{typeof it.distributor_usable === "number" && it.distributor_usable !== it.distributor ? ` (${it.distributor_usable} usable after the safety margin)` : ""}
+                    <span className="cursor-text select-text" onClick={(e) => e.stopPropagation()}>{it.sku}</span>
+                    {it.custom_label && (
+                      <>
+                        {" · "}
+                        <span className="cursor-text select-text break-all" onClick={(e) => e.stopPropagation()}>{it.custom_label}</span>
+                      </>
+                    )}
+                    {" "}· shelf {it.on_hand} · distributor {it.distributor}{typeof it.distributor_usable === "number" && it.distributor_usable !== it.distributor ? ` (${it.distributor_usable} usable after the safety margin)` : ""}
                   </span>
                 </span>
                 <span className="flex flex-wrap justify-end gap-1">
@@ -414,7 +435,7 @@ function ProductsTab({ avail, setMsg }: { avail: Avail | null; setMsg: (m: { kin
                   {!it.has_distributor && <Badge tone="amber">Cannot drop ship: link a distributor part</Badge>}
                   {it.dropship_ok ? <Badge tone="amber">Whole product</Badge> : it.ticked > 0 ? <Badge tone="amber">{it.ticked} of {n} ticked</Badge> : <Badge tone="gray">Not ticked</Badge>}
                 </span>
-              </button>
+              </div>
               {isOpen && (
                 <div className="space-y-2 border-t border-gray-100 p-3">
                   {n === 0 && it.listings.length > 0 && <p className="text-xs text-gray-500">All of this product&rsquo;s eBay listings have ended, so there is nothing to tick.</p>}
@@ -432,6 +453,17 @@ function ProductsTab({ avail, setMsg }: { avail: Avail | null; setMsg: (m: { kin
                       </label>
                       <span className="flex items-center justify-between gap-2 text-gray-700" title="How many units of this product one sale of this listing uses (a 3-pack = 3). It applies to every order of this listing, drop shipped or not. The listing shows units available divided by this, and each order sets aside quantity x this.">
                         Pieces per sale
+                        {it.piece_count > 1 ? (
+                          <input
+                            type="number"
+                            value={1}
+                            readOnly
+                            disabled
+                            aria-label="Pieces per sale"
+                            title="A kit takes its quantities from the product's parts, so this stays 1."
+                            className={`${inputCls} w-16 cursor-not-allowed bg-gray-100 text-gray-400`}
+                          />
+                        ) : (
                         <PiecesBox
                           listingId={l.listing_id}
                           value={l.pieces_per_sale}
@@ -442,6 +474,7 @@ function ProductsTab({ avail, setMsg }: { avail: Avail | null; setMsg: (m: { kin
                             void load();
                           }}
                         />
+                        )}
                       </span>
                       <span className="text-xs text-gray-500">
                         {typeof l.listing_qty === "number" ? `shows ${l.listing_qty} on eBay` : ""}

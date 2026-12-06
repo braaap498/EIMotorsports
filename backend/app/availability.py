@@ -803,6 +803,16 @@ def api_listing_pieces(listing_id: int, body: PiecesIn, db: Session = Depends(ge
     """PIECES PER SALE for one listing: how many units of the product one sale of it uses (1 = a single, 3 = a 3-pack). The listing then shows
     units available / pieces (rounded down), and each order for it sets aside quantity x pieces. Orders already set aside keep the number they
     had when they came in. The new quantity is queued to eBay."""
+    if body.pieces != 1:
+        is_kit = db.execute(
+            text(
+                "select (select count(*) from product_kit_parts k where k.product_id = cl.product_id) >= 2 "
+                "from channel_listings cl where cl.id = :l"
+            ),
+            {"l": listing_id},
+        ).scalar()
+        if is_kit:
+            raise HTTPException(409, "This listing is a kit. A kit takes its quantities from the product's parts, so pieces per sale stays 1.")
     row = db.execute(
         text("update channel_listings set pieces_per_sale = :n where id = :l returning product_id"), {"n": body.pieces, "l": listing_id}
     ).first()
