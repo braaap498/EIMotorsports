@@ -846,12 +846,14 @@ def api_listing_dropship(listing_id: int, body: OnIn, db: Session = Depends(get_
 def api_products(
     q: Optional[str] = Query(None, max_length=100),
     show: str = Query("all", pattern="^(all|on|off|zero)$"),
+    kind: str = Query("all", pattern="^(all|single|kit)$"),
     page: int = Query(1, ge=1),
     per_page: int = Query(40, ge=1, le=100),
     db: Session = Depends(get_db),
 ):
     """Products that have an active eBay listing, with those listings underneath, for the Drop ship page.
-    show: all | on (some listing ticked) | off (none ticked) | zero (nothing can be sold now)."""
+    show: all | on (some listing ticked) | off (none ticked) | zero (nothing can be sold now).
+    kind: all | single (one distributor part, or none: not a kit) | kit (two or more distributor parts)."""
     params: dict = {}
     searching = bool(q and q.strip())
     # Without a search: products with an active listing. With a search: any product with an eBay listing, so a product whose
@@ -864,6 +866,10 @@ def api_products(
         where.append(f"not {ticked}")
     elif show == "zero":
         where.append(f"{effective_sql('p', ignore_switch=True)} <= 0")
+    if kind == "kit":
+        where.append(f"{parts_count_sql('p')} >= 2")
+    elif kind == "single":
+        where.append(f"{parts_count_sql('p')} < 2")
     if q and q.strip():
         for i, w in enumerate(q.split()[:5]):
             # The product's own label, and also the label eBay shows on any of its listings (merged products can have

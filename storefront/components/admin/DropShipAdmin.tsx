@@ -72,6 +72,7 @@ const STAGE: Record<string, string> = {
 
 export default function DropShipAdmin() {
   const [tab, setTab] = useState<"products" | "orders" | "activity">("products");
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [avail, setAvail] = useState<Avail | null>(null);
   const [health, setHealth] = useState<Health | null>(null);
@@ -144,6 +145,17 @@ export default function DropShipAdmin() {
         </div>
       )}
 
+      <button
+        type="button"
+        className="flex w-full items-center gap-2 rounded border border-gray-200 bg-white px-4 py-3 text-left text-sm font-semibold hover:bg-gray-50"
+        aria-expanded={settingsOpen}
+        onClick={() => setSettingsOpen((v) => !v)}
+      >
+        <span className="w-4 text-gray-500">{settingsOpen ? "▾" : "▸"}</span>
+        Drop ship settings
+      </button>
+
+      {settingsOpen && (
       <div className="space-y-3 rounded border border-gray-200 bg-white p-4 text-sm">
         {settings && (
           <>
@@ -225,6 +237,7 @@ export default function DropShipAdmin() {
           </>
         )}
       </div>
+      )}
 
       <div className="flex gap-2">
         {tabBtn("products", "Products and listings")}
@@ -305,6 +318,7 @@ function ProductsTab({ avail, setMsg }: { avail: Avail | null; setMsg: (m: { kin
   const [q, setQ] = useState("");
   const [applied, setApplied] = useState("");
   const [show, setShow] = useState<"all" | "on" | "off" | "zero">("all");
+  const [kind, setKind] = useState<"all" | "single" | "kit">("all");
   const [offset, setOffset] = useState(0);
   const [data, setData] = useState<Page | null>(null);
   const [open, setOpen] = useState<Set<number>>(new Set());
@@ -314,7 +328,7 @@ function ProductsTab({ avail, setMsg }: { avail: Avail | null; setMsg: (m: { kin
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const qs = new URLSearchParams({ show, page: String(Math.floor(offset / PER) + 1), per_page: String(PER) });
+      const qs = new URLSearchParams({ show, kind, page: String(Math.floor(offset / PER) + 1), per_page: String(PER) });
       if (applied.trim()) qs.set("q", applied.trim());
       setData(await api<Page>(`/availability/products?${qs}`));
     } catch (e) {
@@ -322,7 +336,7 @@ function ProductsTab({ avail, setMsg }: { avail: Avail | null; setMsg: (m: { kin
     } finally {
       setLoading(false);
     }
-  }, [show, applied, offset, setMsg]);
+  }, [show, kind, applied, offset, setMsg]);
   useEffect(() => {
     void load();
   }, [load]);
@@ -374,6 +388,11 @@ function ProductsTab({ avail, setMsg }: { avail: Avail | null; setMsg: (m: { kin
           <option value="on">Drop ship ticked</option>
           <option value="off">Not ticked</option>
           <option value="zero">At 0 (nothing to sell)</option>
+        </select>
+        <select className={`${inputCls} w-auto`} value={kind} onChange={(e) => { setKind(e.target.value as typeof kind); setOffset(0); }} aria-label="Singles or kits">
+          <option value="all">Singles and kits</option>
+          <option value="single">Singles only (no kits)</option>
+          <option value="kit">Kits only</option>
         </select>
         <input
           className={`${inputCls} w-64`}
