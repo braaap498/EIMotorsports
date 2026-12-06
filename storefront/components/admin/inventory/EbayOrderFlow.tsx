@@ -88,6 +88,49 @@ function Steps({ phase }: { phase: EbayPhase }) {
   );
 }
 
+/** Fix the pieces per sale of ONE line that is set aside and not picked yet (a 5-pack that came in while the listing still said 1). */
+function PiecesFix({ line, onDone, onError }: { line: Line; onDone: () => void; onError: (m: string) => void }) {
+  const current = line.pieces_per_sale ?? 1;
+  const [val, setVal] = useState(String(current));
+  const [busy, setBusy] = useState(false);
+  const n = Number(val);
+  const ok = Number.isInteger(n) && n >= 1 && n <= 999;
+  async function save() {
+    if (!ok || n === current) return;
+    setBusy(true);
+    try {
+      await api(`/inventory/ebay-orders/lines/${line.id}/pieces`, { method: "POST", body: { pieces: n } });
+      onDone();
+    } catch (e) {
+      onError(errMsg(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <span className="truncate" title={line.title ?? undefined}>
+        {line.sku ?? line.title ?? "Line"} · {line.quantity} sold × {current} = {line.units ?? line.quantity * current}
+      </span>
+      <span className="flex items-center gap-1.5">
+        <input
+          type="number"
+          min={1}
+          max={999}
+          className="w-16 rounded border border-gray-300 px-2 py-1 text-sm"
+          value={val}
+          disabled={busy}
+          onChange={(e) => setVal(e.target.value)}
+          aria-label="Pieces per sale"
+        />
+        <button type="button" className={`${btn2Cls} !px-2 !py-1 !text-xs`} disabled={busy || !ok || n === current} onClick={() => void save()}>
+          Save
+        </button>
+      </span>
+    </div>
+  );
+}
+
 function ItemsList({ lines }: { lines: Line[] }) {
   return (
     <div className="divide-y divide-gray-100 rounded border border-gray-200 bg-white">
@@ -122,6 +165,7 @@ export default function EbayOrderFlow({
   onPhase?: (p: EbayPhase) => void;
 }) {
   const [lines, setLines] = useState<Line[]>([]);
+  const [scanKey, setScanKey] = useState(0); // bumped after a pieces change so the parts-to-pick list is read again
   const [loaded, setLoaded] = useState(false);
   const [shippedDone, setShippedDone] = useState(false);
   // Skip picking was pressed: go on to the label with the parts still set aside (not committed)
@@ -282,7 +326,34 @@ export default function EbayOrderFlow({
               </div>
             </Notice>
           )}
-          <ScanSession mode="ship-other" strict active={active} initialReference={orderRef} onCommitted={() => void load()} />
+          <ScanSession key={scanKey} mode="ship-other" strict active={active} initialReference={orderRef} onCommitted={() => void load()} />
+
+          {toPick.some((l) => l.product_id) && (
+            <div className="flex justify-end">
+              <details className="max-w-md text-xs text-gray-600">
+                <summary className="cursor-pointer select-none text-right underline">Wrong number of pieces for this order?</summary>
+                <div className="mt-2 space-y-2 rounded border border-gray-200 bg-gray-50 p-3">
+                  <p>
+                    For a multi-pack that came in while the listing still said 1. Change it <strong>before you scan</strong>: the list above is
+                    read again and scanning starts over. Not available once part of the line is picked, for a drop shipped order, or for a kit.
+                  </p>
+                  {toPick
+                    .filter((l) => l.product_id)
+                    .map((l) => (
+                      <PiecesFix
+                        key={`${l.id}-${l.pieces_per_sale ?? 1}`}
+                        line={l}
+                        onDone={() => {
+                          setScanKey((k) => k + 1);
+                          void load();
+                        }}
+                        onError={setMsg}
+                      />
+                    ))}
+                </div>
+              </details>
+            </div>
+          )}
 
           {canSkip && (
             <div className="flex flex-wrap items-center gap-3 rounded border border-gray-200 bg-gray-50 px-3 py-2">

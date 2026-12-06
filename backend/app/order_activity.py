@@ -43,6 +43,7 @@ ACTIONS = {
     "label_opened": "Label button pressed",
     "pick_skipped": "Picking skipped",
     "released": "Released",
+    "pieces_changed": "Pieces per sale changed",
     "tracking_shipped": "Tracking entered / shipped",
     "cancelled": "Order cancelled",
 }

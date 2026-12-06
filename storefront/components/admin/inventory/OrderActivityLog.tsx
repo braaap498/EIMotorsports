@@ -23,6 +23,7 @@ const LIMIT = 50;
 const TONE: Record<string, "gray" | "green" | "amber" | "blue"> = {
   picked: "blue",
   released: "gray",
+  pieces_changed: "amber",
   label_opened: "amber",
   pick_skipped: "amber",
   tracking_shipped: "green",
@@ -105,6 +106,7 @@ export default function OrderActivityLog({ active }: { active: boolean }) {
           <option value="label_opened">Label button pressed</option>
           <option value="pick_skipped">Picking skipped</option>
           <option value="released">Released</option>
+          <option value="pieces_changed">Pieces per sale changed</option>
           <option value="tracking_shipped">Tracking entered / shipped</option>
           <option value="cancelled">Order cancelled</option>
         </select>

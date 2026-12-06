@@ -1784,6 +1784,63 @@ def release_line(line_id: int, db: Session = Depends(get_db), user: AuthUser = D
     return {"ok": True}
 
 
+class LinePiecesIn(BaseModel):
+    pieces: int = Field(..., ge=1, le=999)
+
+
+@ship_router.post("/lines/{line_id}/pieces")
+@router.post("/lines/{line_id}/pieces")
+@needs("inventory.ship")
+def set_line_pieces(line_id: int, body: LinePiecesIn, db: Session = Depends(get_db), user: AuthUser = Depends(current_user)):
+    """Correct PIECES PER SALE on ONE order line that is still set aside and has NOT been picked at all (a 5-pack that came in
+    while the listing still said 1). Sets the line's own number, changes how many units are set aside to quantity x pieces, and
+    keeps the sale's cost in step. Refused for a line that is partly or fully picked, for a drop shipped order (its PO is already
+    made) and for a kit (its quantities come from its parts). Nothing else is touched."""
+    ln = db.execute(
+        text(
+            "select id, product_id, quantity, coalesce(pieces_per_sale, 1) as pieces, ebay_order_id, state, sales_transaction_id "
+            "from ebay_order_lines where id = :l for update"
+        ),
+        {"l": line_id},
+    ).first()
+    if not ln or ln.state != "reserved" or not ln.product_id:
+        raise HTTPException(409, "Only a line whose parts are set aside, and not picked yet, can be changed.")
+    if db.execute(text("select 1 from dropship_jobs where ebay_order_id = :o limit 1"), {"o": ln.ebay_order_id}).first():
+        raise HTTPException(409, "This order is drop shipped, so its PO is already made and the pieces cannot be changed here.")
+    if body.pieces != 1 and db.execute(
+        text("select (select count(*) from product_kit_parts k where k.product_id = :p) >= 2"), {"p": ln.product_id}
+    ).scalar():
+        raise HTTPException(409, "This product is a kit. A kit takes its quantities from its parts, so pieces per sale stays 1.")
+    if body.pieces == ln.pieces:
+        return {"ok": True, "pieces": ln.pieces, "units": int(ln.quantity or 0) * int(ln.pieces)}
+    lock_products(db, [ln.product_id])
+    res = db.execute(
+        text("select id, quantity from stock_reservations where ebay_order_line_id = :l and status = 'reserved' for update"),
+        {"l": line_id},
+    ).first()
+    old_units = int(ln.quantity or 0) * int(ln.pieces)
+    if not res or int(res.quantity) != old_units:
+        raise HTTPException(409, "Part of this line has already been picked, so its pieces cannot be changed. Finish or release the line instead.")
+    new_units = int(ln.quantity or 0) * body.pieces
+    db.execute(text("update stock_reservations set quantity = :q where id = :id"), {"q": new_units, "id": res.id})
+    db.execute(text("update ebay_order_lines set pieces_per_sale = :n where id = :l"), {"n": body.pieces, "l": line_id})
+    if ln.sales_transaction_id:
+        db.execute(
+            text(
+                "update sales_transactions set unit_cost_at_sale = "
+                "(select nullif(to_jsonb(p)->>'cost', '')::numeric * :n from products p where p.id = :p) where id = :s"
+            ),
+            {"n": body.pieces, "p": ln.product_id, "s": ln.sales_transaction_id},
+        )
+    enqueue_product(db, ln.product_id)
+    order_activity.log_action(
+        db, user, "pieces_changed", "eBay", ln.ebay_order_id,
+        order_activity.parts_summary(db, {ln.product_id: new_units}) + f" (pieces per sale {ln.pieces} -> {body.pieces}; {new_units} set aside)",
+    )
+    db.commit()
+    return {"ok": True, "pieces": body.pieces, "units": new_units}
+
+
 class BulkLinesIn(BaseModel):
     order_ids: list[str] = Field(..., min_length=1, max_length=100)
     action: Literal["pick", "release"]
