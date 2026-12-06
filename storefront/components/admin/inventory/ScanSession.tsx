@@ -12,7 +12,7 @@ import ManualPick from "./ManualPick";
 import { ProductThumb } from "../EbayOrderActions";
 import KitPieceList, { kitDone, kitHasManual, kitSubs, loadKitParts, scanIntoKit, type KitParts, type KitProg } from "./KitPieces";
 
-type ShipItem = { product_id: number; sku: string; title: string; units: number; is_kit: boolean; thumb?: string | null; bin_location?: string | null };
+type ShipItem = { product_id: number; sku: string; custom_label?: string | null; title: string; units: number; is_kit: boolean; thumb?: string | null; bin_location?: string | null };
 
 type Flash = { kind: "success" | "error" | "info"; text: string };
 
@@ -286,6 +286,7 @@ export default function ScanSession({
                       <td className="px-3 py-2">
                         <div className="font-medium">{i.title}</div>
                         <div className="text-xs text-gray-500">{i.sku}</div>
+                        {i.custom_label && <div className="break-all text-xs font-medium text-blue-700">{i.custom_label}</div>}
                       </td>
                       <td className="whitespace-nowrap px-3 py-2 text-xs text-gray-500">
                         Bin <span className="text-base font-semibold text-gray-900">{i.bin_location ?? "—"}</span>

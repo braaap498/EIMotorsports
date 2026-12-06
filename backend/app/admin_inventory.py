@@ -2126,11 +2126,11 @@ def ship_lines(reference: str = Query(..., max_length=100), db: Session = Depend
     table, col = ("amazon_order_lines", "amazon_order_id") if amazon else ("ebay_order_lines", "ebay_order_id")
     rows = db.execute(
         text(
-            f"select l.product_id, p.sku_display as sku, p.title, p.bin_location, sum(l.quantity * coalesce(l.pieces_per_sale, 1)) as units, "
+            f"select l.product_id, p.sku_display as sku, p.custom_label_sku as custom_label, p.title, p.bin_location, sum(l.quantity * coalesce(l.pieces_per_sale, 1)) as units, "
             f"(select count(*) from product_kit_parts k where k.product_id = l.product_id) >= 2 as is_kit "
             f"from {table} l join products p on p.id = l.product_id "
             f"where lower(l.{col}) = lower(:r) and l.state = 'reserved' and l.product_id is not null "
-            f"group by l.product_id, p.sku_display, p.title, p.bin_location order by min(l.id)"
+            f"group by l.product_id, p.sku_display, p.custom_label_sku, p.title, p.bin_location order by min(l.id)"
         ),
         {"r": ref},
     ).all()
@@ -2138,7 +2138,7 @@ def ship_lines(reference: str = Query(..., max_length=100), db: Session = Depend
     return {
         "channel": "Amazon" if amazon else "eBay",
         "items": [
-            {"product_id": r.product_id, "sku": r.sku, "title": r.title, "units": int(r.units), "is_kit": bool(r.is_kit),
+            {"product_id": r.product_id, "sku": r.sku, "custom_label": r.custom_label, "title": r.title, "units": int(r.units), "is_kit": bool(r.is_kit),
              "bin_location": r.bin_location, "thumb": thumbs.get(r.product_id)}
             for r in rows
         ],

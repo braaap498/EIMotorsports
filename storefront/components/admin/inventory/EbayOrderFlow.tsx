@@ -168,6 +168,7 @@ export default function EbayOrderFlow({
   // items on the order that are not linked to a product: they cannot be scanned, so they would silently block the order
   const unlinked = toPick.filter((l) => !l.product_id);
   const order = lines[0];
+  const listingIds = Array.from(new Set(lines.filter((l) => !l.cancelled).map((l) => l.ebay_item_id).filter(Boolean)));
   const phase: EbayPhase = !loaded
     ? "loading"
     : shippedDone
@@ -233,6 +234,19 @@ export default function EbayOrderFlow({
               <OrderNumberCell eio={order.eio} orderRef={order.ebay_order_id} />
             </div>
             <div className="mt-1 text-xs text-gray-500">{order.store}</div>
+            {listingIds.length > 0 && (
+              <div className="mt-0.5 text-xs text-gray-500">
+                eBay listing #{" "}
+                {listingIds.map((id, i) => (
+                  <span key={id}>
+                    {i > 0 && ", "}
+                    <a href={`https://www.ebay.com/itm/${id}`} target="_blank" rel="noreferrer" className="font-mono text-blue-700 hover:underline">
+                      {id}
+                    </a>
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
           <div className="text-xs">
             <div className="mb-1 uppercase text-gray-500">Ship via / Ship to</div>
