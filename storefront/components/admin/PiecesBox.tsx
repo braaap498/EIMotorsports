@@ -6,7 +6,7 @@ import { btn2Cls, inputCls } from "./ui";
 
 /* Pieces per sale for ONE eBay listing: how many units of the product one sale of this listing uses (a 3-pack of a one-part
    product = 3). It applies to every order of the listing, drop shipped or not: the listing shows units available / this number,
-   and each order sets aside (and later picks) quantity x this number. A Save button appears as soon as the number is changed. */
+   and each order sets aside (and later picks) quantity x this number. A Save button lights up in its own reserved slot as soon as the number is changed (nothing shifts). */
 export default function PiecesBox({
   listingId,
   value,
@@ -46,27 +46,34 @@ export default function PiecesBox({
   }
 
   return (
-    <span className="inline-flex items-center gap-1">
+    <span className="inline-flex h-[38px] items-center gap-1">
       <input
         type="number"
         min={1}
         max={999}
         step={1}
         value={text}
-        disabled={disabled || saving}
+        disabled={disabled}
+        readOnly={saving}
         aria-label="Pieces per sale"
-        className={`${inputCls} w-16 ${text.trim() !== "" && !valid ? "border-red-500" : ""}`}
+        className={`${inputCls} !h-[38px] !w-16 shrink-0 ${text.trim() !== "" && !valid ? "border-red-500" : ""}`}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter") { e.preventDefault(); void save(); }
           if (e.key === "Escape") setText(String(value));
         }}
       />
-      {(changed || saving) && (
-        <button type="button" className={`${btn2Cls} px-2 py-1 text-xs`} disabled={saving || !valid} onClick={() => void save()}>
-          {saving ? "Saving…" : "Save"}
-        </button>
-      )}
+      {/* The Save slot is always there (hidden until the number changes), so showing it never moves the input or makes the row taller. */}
+      <button
+        type="button"
+        tabIndex={changed || saving ? 0 : -1}
+        aria-hidden={!(changed || saving)}
+        className={`${btn2Cls} !h-[38px] !w-[4.5rem] shrink-0 !px-1 !py-0 !text-xs ${changed || saving ? "" : "invisible"}`}
+        disabled={saving || !valid}
+        onClick={() => void save()}
+      >
+        {saving ? "Saving…" : "Save"}
+      </button>
     </span>
   );
 }

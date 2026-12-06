@@ -1,7 +1,7 @@
 "use client";
 
 import PiecesBox from "./PiecesBox";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errMsg } from "../../lib/adminApi";
 import { Badge, Notice, Pager, btnCls, btn2Cls, inputCls } from "./ui";
 import { PoReview, type DsJob } from "./DropShipReview";
@@ -27,10 +27,22 @@ type Avail = {
 };
 type Listing = { listing_id: number; store: string; item_id: string; dropship_ok: boolean; pieces_per_sale: number; listing_qty?: number; source?: "distributor" | "our shelf" | "none"; drop_ship_paused?: boolean; status?: string; active?: boolean; title?: string | null };
 
-/** The item number as a link to the listing on eBay. */
-function ItemLink({ id }: { id: string }) {
+/** Does this listing's item number match what was searched? (digits only, so pasted spaces or dashes do not matter) */
+function matchesItem(itemId: string, term: string) {
+  const t = term.replace(/\D/g, "");
+  return t.length >= 4 && itemId.replace(/\D/g, "").includes(t);
+}
+
+/** The item number as a link to the listing on eBay. `hit` paints it yellow: it is the item number that was searched for. */
+function ItemLink({ id, hit = false }: { id: string; hit?: boolean }) {
   return (
-    <a href={`https://www.ebay.com/itm/${id}`} target="_blank" rel="noreferrer" className="text-blue-700 hover:underline" onClick={(e) => e.stopPropagation()}>
+    <a
+      href={`https://www.ebay.com/itm/${id}`}
+      target="_blank"
+      rel="noreferrer"
+      className={hit ? "rounded bg-yellow-300 px-1 font-semibold text-black hover:underline" : "text-blue-700 hover:underline"}
+      onClick={(e) => e.stopPropagation()}
+    >
       {id}
     </a>
   );
@@ -133,7 +145,17 @@ export default function DropShipAdmin() {
       {/* Amazon orders that stopped for a ship-to address; renders nothing when there are none */}
       <AmazonAddressJobs onChanged={() => void loadSettings()} />
 
-      {msg && <Notice kind={msg.kind}>{msg.text}</Notice>}
+      {/* floats over the page, so a message appearing never pushes the rows (and the arrows you are clicking) down */}
+      {msg && (
+        <div className="fixed bottom-4 right-4 z-50 max-w-md shadow-lg" role="status">
+          <Notice kind={msg.kind}>
+            <span className="flex items-start gap-3">
+              <span className="min-w-0 flex-1">{msg.text}</span>
+              <button type="button" className="text-xs underline" onClick={() => setMsg(null)}>Dismiss</button>
+            </span>
+          </Notice>
+        </div>
+      )}
       {health && health.warnings.length > 0 && (
         <div className="rounded border border-red-300 bg-red-50 p-3 text-sm text-red-800">
           <p className="font-medium">Drop ship will not run by itself until this is fixed:</p>
@@ -341,6 +363,25 @@ function ProductsTab({ avail, setMsg }: { avail: Avail | null; setMsg: (m: { kin
     void load();
   }, [load]);
 
+  // After a search, fold open every product that holds the item number searched for and scroll to the first hit.
+  const handledSearch = useRef("");
+  useEffect(() => {
+    if (!data || !applied.trim()) return;
+    // only once per search: saving a quantity reloads the page data and must not re-open rows or scroll the page
+    const key = `${applied}|${offset}|${show}|${kind}`;
+    if (handledSearch.current === key) return;
+    handledSearch.current = key;
+    const hits = data.items.filter((i) => i.listings.some((l) => matchesItem(l.item_id, applied)));
+    if (hits.length === 0) return;
+    setOpen((s) => {
+      const n = new Set(s);
+      hits.forEach((i) => n.add(i.product_id));
+      return n;
+    });
+    const t = window.setTimeout(() => document.querySelector("[data-search-hit]")?.scrollIntoView({ block: "center", behavior: "smooth" }), 80);
+    return () => window.clearTimeout(t);
+  }, [data, applied, offset, show, kind]);
+
   const toggleOpen = (id: number) =>
     setOpen((s) => {
       const n = new Set(s);
@@ -411,7 +452,7 @@ function ProductsTab({ avail, setMsg }: { avail: Avail | null; setMsg: (m: { kin
       </div>
 
       {data && <Pager total={data.total} limit={PER} offset={offset} onChange={setOffset} />}
-      {loading && <p className="text-sm text-gray-500">Loading…</p>}
+      <p className="h-5 text-sm text-gray-500">{loading ? "Loading…" : ""}</p>
 
       <div className="space-y-2">
         {data?.items.map((it) => {
@@ -458,16 +499,16 @@ function ProductsTab({ avail, setMsg }: { avail: Avail | null; setMsg: (m: { kin
               {isOpen && (
                 <div className="space-y-2 border-t border-gray-100 p-3">
                   {n === 0 && it.listings.length > 0 && <p className="text-xs text-gray-500">All of this product&rsquo;s eBay listings have ended, so there is nothing to tick.</p>}
-                  {it.listings.map((l) => l.active === false ? (
-                    <div key={l.listing_id} className="text-gray-500">
-                      {l.store} · item <ItemLink id={l.item_id} />{l.title ? ` · ${l.title}` : ""} · <Badge tone="gray">{l.status ?? "ended"}</Badge> (no Drop ship tick: the listing is not live)
+                  {it.listings.map((l) => { const hit = matchesItem(l.item_id, applied); return l.active === false ? (
+                    <div key={l.listing_id} data-search-hit={hit ? "" : undefined} className={`text-gray-500 ${hit ? "rounded bg-yellow-100 px-2 py-1 ring-2 ring-yellow-400" : ""}`}>
+                      {l.store} · item <ItemLink id={l.item_id} hit={hit} />{l.title ? ` · ${l.title}` : ""} · <Badge tone="gray">{l.status ?? "ended"}</Badge> (no Drop ship tick: the listing is not live)
                     </div>
                   ) : (
-                    <div key={l.listing_id} className="grid grid-cols-1 items-center gap-x-4 gap-y-1 sm:grid-cols-[minmax(0,1fr)_15rem_8rem]">
+                    <div key={l.listing_id} data-search-hit={hit ? "" : undefined} className={`grid grid-cols-1 items-center gap-x-4 gap-y-1 sm:min-h-[3rem] sm:grid-cols-[minmax(0,1fr)_15rem_12rem] ${hit ? "-mx-2 rounded bg-yellow-100 px-2 py-1 ring-2 ring-yellow-400" : ""}`}>
                       <label className="flex items-center gap-2">
                         <input type="checkbox" checked={l.dropship_ok} disabled={busy || (!it.has_distributor && !l.dropship_ok)} title={!it.has_distributor && !l.dropship_ok ? "No Automatic Distributors part is linked to this product" : ""} onChange={(e) => void tickListing(l, e.target.checked)} />
                         <span>
-                          Drop ship <span className="text-gray-600">{l.store} · item <ItemLink id={l.item_id} />{l.title ? ` · ${l.title}` : ""}</span>
+                          Drop ship <span className="text-gray-600">{l.store} · item <ItemLink id={l.item_id} hit={hit} />{l.title ? ` · ${l.title}` : ""}</span>
                         </span>
                       </label>
                       <span className="flex items-center justify-between gap-2 text-gray-700" title="How many units of this product one sale of this listing uses (a 3-pack = 3). It applies to every order of this listing, drop shipped or not. The listing shows units available divided by this, and each order sets aside quantity x this.">
@@ -495,12 +536,12 @@ function ProductsTab({ avail, setMsg }: { avail: Avail | null; setMsg: (m: { kin
                         />
                         )}
                       </span>
-                      <span className="text-xs text-gray-500">
+                      <span className="h-8 overflow-hidden text-xs leading-4 text-gray-500">
                         {typeof l.listing_qty === "number" ? `shows ${l.listing_qty} on eBay` : ""}
                         {l.dropship_ok || it.dropship_ok ? (l.source === "distributor" ? " · from the distributor" : l.source === "our shelf" ? " · drop ship paused, using our shelf" : l.source === "none" ? " · drop ship paused, nothing to sell" : "") : ""}
                       </span>
                     </div>
-                  ))}
+                  ); })}
                   <div className="flex flex-wrap items-center gap-2 border-t border-gray-100 pt-2">
                     {!it.dropship_ok ? (
                       <button type="button" className={btn2Cls} disabled={busy || n === 0 || !it.has_distributor} onClick={() => productOn(it)}>
