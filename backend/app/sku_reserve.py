@@ -582,6 +582,58 @@ def assign_kit_number(db: Session, product_id: int) -> Optional[str]:
         return None
 
 
+def assign_single_number(db: Session, product_id: int) -> Optional[str]:
+    """A product that now has exactly ONE part line at quantity 1 pointing at a catalog part takes that part's reserved
+    number, the same way a kit takes its group number. Skipped when the product already holds a catalog number, when another
+    product holds the part's number, or before the tool has been run once. Never raises: saving parts must not fail over this."""
+    try:
+        with db.begin_nested():
+            if not db.execute(text("select 1 from sku_reservations limit 1")).first():
+                return None
+            lines = db.execute(
+                text("select supplier_item_id, manual_item_id, quantity from product_kit_parts where product_id = :p"),
+                {"p": product_id},
+            ).all()
+            if len(lines) != 1 or int(lines[0].quantity or 1) != 1:
+                return None
+            cur = db.execute(text("select sku from products where id = :p"), {"p": product_id}).scalar()
+            m = _SKU_RE.match(cur or "")
+            if m and 0 < int(m.group(1)) < KIT_BASE:
+                return None  # already holds a catalog number
+            ln = lines[0]
+            if ln.supplier_item_id:
+                src = db.execute(text("select supplier from supplier_items where id = :i"), {"i": ln.supplier_item_id}).scalar()
+                if not src:
+                    return None
+                r = db.execute(
+                    text("select number, product_id from sku_reservations where source = :s and supplier_item_id = :i limit 1 for update"),
+                    {"s": src, "i": ln.supplier_item_id},
+                ).first()
+            elif ln.manual_item_id:
+                r = db.execute(
+                    text("select number, product_id from sku_reservations where manual_item_id = :i limit 1 for update"),
+                    {"i": ln.manual_item_id},
+                ).first()
+            else:
+                return None
+            if not r or (r.product_id is not None and r.product_id != product_id):
+                return None  # no reserved number, or another product already holds it
+            # a product may hold only one reservation (unique index): release any other it had
+            db.execute(
+                text("update sku_reservations set product_id = null, claimed_at = null where product_id = :p and number <> :n"),
+                {"p": product_id, "n": r.number},
+            )
+            if not _set_sku(db, product_id, fmt(r.number)):
+                return None
+            db.execute(
+                text("update sku_reservations set product_id = :p, claimed_at = now() where number = :n"),
+                {"p": product_id, "n": r.number},
+            )
+            return fmt(r.number)
+    except Exception:
+        return None
+
+
 def reserved_numbers(db: Session, source: str, item_ids: list) -> dict:
     """{catalog part id: 'EI-0000123'} for the parts in item_ids whose number is reserved and has no product yet.
     source = 'autodist' / 'rmatv' (supplier_items ids) or 'manual' (manual_catalog_items ids, any hand catalog).

@@ -635,10 +635,24 @@ export default function ProductForm({ productId }: { productId?: number }) {
           disabled={!mayDetails}
           cardCls={card}
           currentCls={productId ? String(baseline?.custom_label_sku ?? "") : vals.custom_label_sku ?? ""}
-          onSaved={(c) => {
-            if (c == null) return;
-            set("custom_label_sku", c);
-            if (baseline) setBaseline({ ...baseline, custom_label_sku: c });
+          onSaved={async (c) => {
+            if (c != null) {
+              set("custom_label_sku", c);
+              if (baseline) setBaseline({ ...baseline, custom_label_sku: c });
+            }
+            // saving the parts can give the product a new EI- number (kit range, or the catalog part's number): show it
+            if (productId) {
+              try {
+                const p = await api<{ sku?: string }>(`/products/${productId}`);
+                if (p.sku) {
+                  set("sku", p.sku);
+                  setBaseline((b) => (b ? { ...b, sku: p.sku } : b));
+                  setOriginal((o) => (o ? { ...o, vals: { ...o.vals, sku: p.sku as string } } : o));
+                }
+              } catch {
+                /* the number shows on the next load */
+              }
+            }
           }}
           onAvail={setKitAvail}
           onDirty={setPartsDirty}
