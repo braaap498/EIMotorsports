@@ -25,7 +25,16 @@ type Avail = {
   alert_kit_own_max: number; // dashboard message: kits our shelf can still make from a part
   alert_kit_dist_max: number; // ...and kits' worth the distributor has of it
 };
-type Listing = { listing_id: number; store: string; item_id: string; dropship_ok: boolean; pieces_per_sale: number; listing_qty?: number; source?: "distributor" | "our shelf" | "none"; drop_ship_paused?: boolean; status?: string; active?: boolean };
+type Listing = { listing_id: number; store: string; item_id: string; dropship_ok: boolean; pieces_per_sale: number; listing_qty?: number; source?: "distributor" | "our shelf" | "none"; drop_ship_paused?: boolean; status?: string; active?: boolean; title?: string | null };
+
+/** The item number as a link to the listing on eBay. */
+function ItemLink({ id }: { id: string }) {
+  return (
+    <a href={`https://www.ebay.com/itm/${id}`} target="_blank" rel="noreferrer" className="text-blue-700 hover:underline" onClick={(e) => e.stopPropagation()}>
+      {id}
+    </a>
+  );
+}
 type Item = {
   product_id: number;
   sku: string | null;
@@ -411,14 +420,14 @@ function ProductsTab({ avail, setMsg }: { avail: Avail | null; setMsg: (m: { kin
                   {n === 0 && it.listings.length > 0 && <p className="text-xs text-gray-500">All of this product&rsquo;s eBay listings have ended, so there is nothing to tick.</p>}
                   {it.listings.map((l) => l.active === false ? (
                     <div key={l.listing_id} className="text-gray-500">
-                      {l.store} · item {l.item_id} · <Badge tone="gray">{l.status ?? "ended"}</Badge> (no Drop ship tick: the listing is not live)
+                      {l.store} · item <ItemLink id={l.item_id} />{l.title ? ` · ${l.title}` : ""} · <Badge tone="gray">{l.status ?? "ended"}</Badge> (no Drop ship tick: the listing is not live)
                     </div>
                   ) : (
                     <div key={l.listing_id} className="grid grid-cols-1 items-center gap-x-4 gap-y-1 sm:grid-cols-[minmax(0,1fr)_15rem_8rem]">
                       <label className="flex items-center gap-2">
                         <input type="checkbox" checked={l.dropship_ok} disabled={busy || (!it.has_distributor && !l.dropship_ok)} title={!it.has_distributor && !l.dropship_ok ? "No Automatic Distributors part is linked to this product" : ""} onChange={(e) => void tickListing(l, e.target.checked)} />
                         <span>
-                          Drop ship <span className="text-gray-600">{l.store} · item {l.item_id}</span>
+                          Drop ship <span className="text-gray-600">{l.store} · item <ItemLink id={l.item_id} />{l.title ? ` · ${l.title}` : ""}</span>
                         </span>
                       </label>
                       <span className="flex items-center justify-between gap-2 text-gray-700" title="How many units of this product one sale of this listing uses (a 3-pack = 3). It applies to every order of this listing, drop shipped or not. The listing shows units available divided by this, and each order sets aside quantity x this.">

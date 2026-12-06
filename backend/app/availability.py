@@ -892,7 +892,13 @@ def api_products(
             text(
                 "select cl.id, cl.product_id, cl.store, regexp_replace(cast(cl.external_id as text), '[^0-9]', '', 'g') as item_id, "
                 f"coalesce(cl.dropship_ok, false) as dropship_ok, coalesce(cl.pieces_per_sale, 1) as pieces_per_sale, "
-                f"cl.status, ({_ACTIVE_LISTING}) as is_active "
+                f"cl.status, ({_ACTIVE_LISTING}) as is_active, "
+                # the listing's OWN title (what we saved about that item number: uploaded report, then the eBay lookup, then the compat import)
+                "coalesce("
+                "(select nullif(btrim(lr.title), '') from ebay_report_rows lr where lr.item_id = regexp_replace(cast(cl.external_id as text), '[^0-9]', '', 'g') limit 1), "
+                "(select nullif(btrim(la.title), '') from ebay_api_details la where la.item_id = regexp_replace(cast(cl.external_id as text), '[^0-9]', '', 'g') limit 1), "
+                "(select nullif(btrim(lc.title), '') from ebay_compat_items lc where lc.item_id = regexp_replace(cast(cl.external_id as text), '[^0-9]', '', 'g') limit 1)"
+                ") as listing_title "
                 f"from channel_listings cl where cl.product_id in :ids{'' if searching else f' and {_ACTIVE_LISTING}'} "
                 f"order by (not ({_ACTIVE_LISTING})), cl.store, cl.id"
             ).bindparams(bindparam("ids", expanding=True)),
@@ -901,7 +907,7 @@ def api_products(
             listings.setdefault(l.product_id, []).append(
                 {"listing_id": l.id, "store": l.store, "item_id": l.item_id, "dropship_ok": bool(l.dropship_ok),
                  "pieces_per_sale": pieces_of(l.pieces_per_sale), "status": (l.status or "").lower() or "unknown",
-                 "active": bool(l.is_active)}
+                 "active": bool(l.is_active), "title": l.listing_title}
             )
     items = []
     for r in rows:
