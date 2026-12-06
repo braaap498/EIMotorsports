@@ -446,7 +446,7 @@ function ProductsTab({ avail, setMsg }: { avail: Avail | null; setMsg: (m: { kin
                         <span className="cursor-text select-text break-all" onClick={(e) => e.stopPropagation()}>{it.custom_label}</span>
                       </>
                     )}
-                    {" "}· shelf {it.on_hand} · distributor {it.distributor}{typeof it.distributor_usable === "number" && it.distributor_usable !== it.distributor ? ` (${it.distributor_usable} usable after the safety margin)` : ""}
+                    {" "}· E&I warehouse {it.on_hand} · distributor {it.distributor}{typeof it.distributor_usable === "number" && it.distributor_usable !== it.distributor ? ` (${it.distributor_usable} usable after the safety margin)` : ""}
                   </span>
                 </span>
                 <span className="flex flex-wrap justify-end gap-1">
