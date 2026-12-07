@@ -22,8 +22,8 @@ export default function ManualPick({ qty, onConfirm }: { qty: number; onConfirm:
         <div className="mt-2 space-y-2 rounded border border-gray-200 p-2">
           {!sel ? (
             <>
-              <p className="text-xs text-gray-600">Type the EI SKU, catalog SKU, manufacturer # or custom label, then click the part.</p>
-              <ProductPicker onPick={setSel} />
+              <p className="text-xs text-gray-600">Type the EI SKU, catalog SKU, manufacturer # or custom label, then click the part or its Use part button.</p>
+              <ProductPicker onPick={setSel} actionLabel="Use part" />
             </>
           ) : (
             <div className="space-y-2 text-sm">

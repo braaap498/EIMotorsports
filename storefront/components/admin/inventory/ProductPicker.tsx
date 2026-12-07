@@ -37,11 +37,13 @@ export default function ProductPicker({
   browse = false,
   paged = false,
   rich = false,
+  actionLabel,
 }: {
   onPick: (p: PickRow) => void;
   browse?: boolean;
   paged?: boolean;
   rich?: boolean; // a table like the Products page, with each part's picture
+  actionLabel?: string; // when set, every result shows a button with this text on its right (the whole row still works as the click)
 }) {
   const [q, setQ] = useState("");
   const [rows, setRows] = useState<PickRow[] | null>(null);
@@ -224,13 +226,16 @@ export default function ProductPicker({
         >
           {rows.map((r) => (
             <li key={r.id}>
-              <button type="button" onClick={() => onPick(r)} className="block w-full px-3 py-2 text-left text-sm hover:bg-gray-50">
-                <span className="font-medium">{r.title}</span>
-                <span className="block text-xs text-gray-500">
-                  {r.sku} · on hand {r.quantity_on_hand ?? 0}
-                  {r.bin_location ? ` · bin ${r.bin_location}` : ""} · {r.barcode_count} barcode
-                  {r.barcode_count === 1 ? "" : "s"}
+              <button type="button" onClick={() => onPick(r)} className="flex w-full items-center gap-3 px-3 py-2 text-left text-sm hover:bg-gray-50">
+                <span className="min-w-0 flex-1">
+                  <span className="block font-medium">{r.title}</span>
+                  <span className="block text-xs text-gray-500">
+                    {r.sku} · on hand {r.quantity_on_hand ?? 0}
+                    {r.bin_location ? ` · bin ${r.bin_location}` : ""} · {r.barcode_count} barcode
+                    {r.barcode_count === 1 ? "" : "s"}
+                  </span>
                 </span>
+                {actionLabel && <span className="shrink-0 whitespace-nowrap rounded bg-black px-3 py-1.5 text-sm font-semibold text-white">{actionLabel}</span>}
               </button>
             </li>
           ))}

@@ -62,6 +62,7 @@ type Item = {
   has_prev: boolean;
   ticked: number;
   has_distributor: boolean;
+  link_problem?: string | null; // why it cannot be drop shipped, when it cannot
   listings: Listing[];
 };
 type Page = { total: number; items: Item[] };
@@ -506,7 +507,7 @@ function ProductsTab({ avail, setMsg }: { avail: Avail | null; setMsg: (m: { kin
                 </span>
                 <span className="flex flex-wrap justify-end gap-1">
                   <Badge tone="gray">{it.piece_count > 1 ? `Kit of ${it.piece_count}` : it.piece_count === 1 ? "Single part" : "No distributor part"}</Badge>
-                  {!it.has_distributor && <Badge tone="amber">Cannot drop ship: link a distributor part</Badge>}
+                  {!it.has_distributor && <Badge tone="amber">Cannot drop ship: {it.link_problem ?? "link a distributor part"}</Badge>}
                   {it.dropship_ok ? <Badge tone="amber">Whole product</Badge> : it.ticked > 0 ? <Badge tone="amber">{it.ticked} of {n} ticked</Badge> : <Badge tone="gray">Not ticked</Badge>}
                 </span>
               </div>
