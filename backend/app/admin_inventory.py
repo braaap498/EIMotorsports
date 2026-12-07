@@ -280,6 +280,7 @@ def search_products(
     exact: bool = Query(False, description="the whole text must equal a title, SKU, part number, distributor SKU, bin or barcode"),
     sort: str = Query("title", description="sku | label | title | bin | qty | barcodes"),
     dir: str = Query("asc", description="asc | desc"),
+    no_kits: bool = Query(False, description="leave out kits (products made of 2 or more parts); used where only a single part can be picked"),
     db: Session = Depends(get_db),
 ):
     # An empty q lists every product A to Z (the Barcodes & labels picker shows that before anything is typed).
@@ -311,6 +312,9 @@ def search_products(
         for i, w in enumerate(words):
             params[f"w{i}"] = f"%{w}%"
             conds.append(match("contains", f":w{i}"))
+    if no_kits:
+        # a kit is found through its parts' numbers, so searching for its first part would list the kit; skip kits entirely
+        conds.append("(select count(*) from product_kit_parts kk where kk.product_id = p.id) < 2")
     where = " and ".join(conds) or "true"
     # how many match in all, so the picker can offer pages
     total = db.execute(

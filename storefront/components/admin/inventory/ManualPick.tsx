@@ -23,7 +23,7 @@ export default function ManualPick({ qty, onConfirm }: { qty: number; onConfirm:
           {!sel ? (
             <>
               <p className="text-xs text-gray-600">Type the EI SKU, catalog SKU, manufacturer # or custom label, then click the part or its Use part button.</p>
-              <ProductPicker onPick={setSel} actionLabel="Use part" />
+              <ProductPicker onPick={setSel} actionLabel="Use part" noKits />
             </>
           ) : (
             <div className="space-y-2 text-sm">

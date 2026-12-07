@@ -38,11 +38,13 @@ export default function ProductPicker({
   paged = false,
   rich = false,
   actionLabel,
+  noKits = false,
 }: {
   onPick: (p: PickRow) => void;
   browse?: boolean;
   paged?: boolean;
   rich?: boolean; // a table like the Products page, with each part's picture
+  noKits?: boolean; // leave kits out of the results (only a single part can be chosen here)
   actionLabel?: string; // when set, every result shows a button with this text on its right (the whole row still works as the click)
 }) {
   const [q, setQ] = useState("");
@@ -66,7 +68,7 @@ export default function ProductPicker({
     setError("");
     try {
       const r = await api<{ items: PickRow[]; total?: number }>(
-        `/inventory/products/search?q=${encodeURIComponent(term)}&limit=${MAX_RESULTS}&offset=${offset}${exact ? "&exact=true" : ""}&sort=${sort}&dir=${dir}`,
+        `/inventory/products/search?q=${encodeURIComponent(term)}&limit=${MAX_RESULTS}&offset=${offset}${exact ? "&exact=true" : ""}${noKits ? "&no_kits=true" : ""}&sort=${sort}&dir=${dir}`,
       );
       if (id !== seq.current) return;
       setTotal(r.total ?? r.items.length);
