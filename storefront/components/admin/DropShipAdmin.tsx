@@ -1,6 +1,7 @@
 "use client";
 
 import PiecesBox from "./PiecesBox";
+import ClearableInput from "./ClearableInput";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errMsg } from "../../lib/adminApi";
 import { Badge, Notice, Pager, btnCls, btn2Cls, inputCls } from "./ui";
@@ -382,6 +383,15 @@ function ProductsTab({ avail, setMsg }: { avail: Avail | null; setMsg: (m: { kin
     return () => window.clearTimeout(t);
   }, [data, applied, offset, show, kind]);
 
+  /** Empty search: show the whole list again, with every product folded. */
+  const resetSearch = () => {
+    setQ("");
+    setApplied("");
+    setOffset(0);
+    setOpen(new Set());
+    handledSearch.current = "";
+  };
+
   const toggleOpen = (id: number) =>
     setOpen((s) => {
       const n = new Set(s);
@@ -435,11 +445,15 @@ function ProductsTab({ avail, setMsg }: { avail: Avail | null; setMsg: (m: { kin
           <option value="single">Singles only (no kits)</option>
           <option value="kit">Kits only</option>
         </select>
-        <input
+        <ClearableInput
           className={`${inputCls} w-64`}
           placeholder="Search title, SKU, label, item number"
           value={q}
-          onChange={(e) => setQ(e.target.value)}
+          onClear={resetSearch}
+          onChange={(e) => {
+            setQ(e.target.value);
+            if (e.target.value === "") resetSearch(); // emptied by hand (backspace): back to the full list
+          }}
           onKeyDown={(e) => { if (e.key === "Enter") { setApplied(q); setOffset(0); } }}
         />
         <button type="button" className={btn2Cls} onClick={() => { setApplied(q); setOffset(0); }}>Search</button>
