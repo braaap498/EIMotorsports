@@ -331,8 +331,8 @@ export default function BarcodePanel({ canEdit, active }: { canEdit: boolean; ac
                 {data.barcodes.map((b) => (
                   <li key={b.id} className="flex items-center justify-between gap-3 px-4 py-2 text-sm">
                     <span className="min-w-0">
-                      <span className="font-mono">{b.code}</span>
-                      <span className="ml-2">
+                      <span className="select-all font-mono">{b.code}</span>
+                      <span className="ml-2 select-none">
                         <Badge tone={b.kind === "shelf" ? "blue" : "gray"}>{KIND_LABEL[b.kind] ?? b.kind}</Badge>
                       </span>
                     </span>
