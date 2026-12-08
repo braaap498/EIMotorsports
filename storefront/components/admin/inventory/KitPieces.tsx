@@ -8,7 +8,7 @@ import { Badge, btn2Cls } from "../ui";
 
 export type Alt = { id: number; product_id: number; sku: string; title: string; qty_ratio: number; pieces_per_unit?: number; quantity_on_hand: number };
 export type Stock = { id: number; sku: string; title: string; quantity_on_hand: number; alternatives: Alt[] };
-export type Part = { kit_part_id: number; part_number: string; quantity: number; stock: Stock[] };
+export type Part = { kit_part_id: number; part_number: string; dist_sku?: string; mfr_number?: string | null; lead_number?: string; quantity: number; stock: Stock[] };
 /** progress of one kit piece: got = pieces of the ORIGINAL part scanned or entered so far; manual = some were entered by hand (found by EI SKU / label, never a blind tick);
  *  alt = the approved alternative being used, altGot = how many pieces of this kit piece came from it. A piece can be split: some pieces original, the rest alternative. */
 export type PieceState = { got: number; manual: boolean; alt: { product_id: number; sku: string; title: string } | null; altGot: number };
@@ -48,20 +48,20 @@ export function scanIntoKit(
       if (p.stock.some((s) => s.id === productId)) {
         if (pieceDone(p, k.units, prog[k.kitId] ?? {})) { sawFull = true; continue; }
         const need = pieceNeed(p, k.units);
-        if (st.got + st.altGot + qty > need) return { error: `Only ${need - st.got - st.altGot} more of ${p.part_number} needed for this kit.` };
+        if (st.got + st.altGot + qty > need) return { error: `Only ${need - st.got - st.altGot} more of ${p.lead_number ?? p.part_number} needed for this kit.` };
         const next = { ...(prog[k.kitId] ?? {}), [p.kit_part_id]: { ...st, got: st.got + qty, manual: st.manual || manual } };
-        return { prog: { ...prog, [k.kitId]: next }, text: `+${qty}  ${p.part_number} (kit piece)` };
+        return { prog: { ...prog, [k.kitId]: next }, text: `+${qty}  ${p.lead_number ?? p.part_number} (kit piece)` };
       }
       // an approved ALTERNATIVE of this piece was scanned: it counts toward the piece (a piece can be split between original and alternative)
       const alt = p.stock.flatMap((s) => s.alternatives).find((a) => a.product_id === productId);
       if (alt) {
         if (pieceDone(p, k.units, prog[k.kitId] ?? {})) { sawFull = true; continue; }
-        if (st.alt && st.alt.product_id !== productId) { altError = `${p.part_number} already uses alternative ${st.alt.sku}. Use one alternative per piece (Undo to change it).`; continue; }
+        if (st.alt && st.alt.product_id !== productId) { altError = `${p.lead_number ?? p.part_number} already uses alternative ${st.alt.sku}. Use one alternative per piece (Undo to change it).`; continue; }
         const need = pieceNeed(p, k.units);
         const eq = Math.max(1, qty * Math.max(1, alt.pieces_per_unit ?? 1)); // pieces of the kit piece this many alternative units stand in for (e.g. 3 single units = 3 pieces)
-        if (st.got + st.altGot + eq > need) { altError = `Only ${need - st.got - st.altGot} more of ${p.part_number} needed for this kit.`; continue; }
+        if (st.got + st.altGot + eq > need) { altError = `Only ${need - st.got - st.altGot} more of ${p.lead_number ?? p.part_number} needed for this kit.`; continue; }
         const next = { ...(prog[k.kitId] ?? {}), [p.kit_part_id]: { ...st, altGot: st.altGot + eq, alt: { product_id: alt.product_id, sku: alt.sku, title: alt.title } } };
-        return { prog: { ...prog, [k.kitId]: next }, text: `+${qty}  ${alt.sku} — alternative for ${p.part_number}` };
+        return { prog: { ...prog, [k.kitId]: next }, text: `+${qty}  ${alt.sku} — alternative for ${p.lead_number ?? p.part_number}` };
       }
     }
   }
@@ -95,8 +95,14 @@ export default function KitPieceList({
           return (
             <li key={p.kit_part_id} className="rounded border border-gray-100 p-2">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="font-medium">{p.part_number}</span>
-                <span className="text-xs text-gray-500">{p.stock.map((x) => x.sku).join(", ") || "no matching single-part product"}</span>
+                {/* the number the kit's custom label is written with leads, so the piece matches the label above it */}
+                <span className="font-medium">{p.lead_number ?? p.part_number}</span>
+                <span className="text-xs text-gray-500">
+                  Dist. SKU # {p.dist_sku ?? p.part_number}
+                  {p.mfr_number ? ` · Dist. Manuf. # ${p.mfr_number}` : ""}
+                  {" · "}
+                  {p.stock.map((x) => x.sku).join(", ") || "no matching single-part product"}
+                </span>
                 <span className="ml-auto text-lg font-semibold">{s.got + s.altGot} / {need}</span>
                 {ok ? <Badge tone="green">{s.altGot > 0 ? (s.got > 0 ? "split" : "alternative") : s.manual ? "manual" : "done"}</Badge> : <Badge tone="amber">{need - s.got - s.altGot} to go</Badge>}
               </div>

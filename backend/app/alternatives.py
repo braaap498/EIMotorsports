@@ -217,8 +217,30 @@ def by_kit(kit_id: int, db: Session = Depends(get_db)):
     if len(lines) < 2:
         label = db.execute(text("select custom_label_sku from products where id = :k"), {"k": kit_id}).scalar()
         return {"kit_id": kit_id, "is_kit": False, "parts": [], "label": label, "label_parts": _label_parts(label), "pieces_saved": len(lines)}
+    # The numbers a picker can read: the distributor SKU (part_number, what goes on the PO) and the manufacturer number, plus which of the
+    # two the kit's custom label is written with, so the pick screen can lead with the number that matches the label.
+    label = db.execute(text("select custom_label_sku from products where id = :k"), {"k": kit_id}).scalar()
+    norm = lambda v: re.sub(r"[^A-Z0-9]", "", str(v or "").upper())
+    in_label = {norm(t) for t in _label_parts(label)}
+    nums = {
+        r.id: r
+        for r in db.execute(
+            text(
+                "select k.id, nullif(btrim(coalesce(k.mfr_number, si.mfr_number, mi.mfr_number, '')), '') as mfr "
+                "from product_kit_parts k left join supplier_items si on si.id = k.supplier_item_id "
+                "left join manual_catalog_items mi on mi.id = k.manual_item_id where k.product_id = :k"
+            ),
+            {"k": kit_id},
+        ).all()
+    }
     out = []
     for ln in lines:
+        mfr = nums[ln.id].mfr if ln.id in nums else None
+        lead = ln.part_number
+        if mfr and norm(mfr) in in_label:
+            lead = mfr
+        elif norm(ln.part_number) not in in_label and mfr:
+            lead = mfr  # neither is in the label: the manufacturer number is what a person reads on the part
         stock = stock_products_for_kit_part(db, ln.id)
         info = db.execute(
             text(f"select id, sku_display as sku, title, {available_sql('p')} as available from products p where p.id = any(cast(:i as bigint[])) order by sku_display"),
@@ -232,7 +254,7 @@ def by_kit(kit_id: int, db: Session = Depends(get_db)):
                 if abs(float(a.qty_ratio) - 1.0) <= 1e-9
             ]
             stock_out.append({"id": r.id, "sku": r.sku, "title": r.title, "quantity_on_hand": int(r.available or 0), "alternatives": alts})
-        out.append({"kit_part_id": ln.id, "part_number": ln.part_number, "quantity": int(ln.quantity or 1), "stock": stock_out})
+        out.append({"kit_part_id": ln.id, "part_number": ln.part_number, "dist_sku": ln.part_number, "mfr_number": mfr, "lead_number": lead, "quantity": int(ln.quantity or 1), "stock": stock_out})
     return {"kit_id": kit_id, "is_kit": True, "parts": out}
 
 
