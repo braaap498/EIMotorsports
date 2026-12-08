@@ -35,7 +35,7 @@ type Row = {
   sub: string | null;
   ei_sku: string | null; // eBay orders only: our EI- SKU(s) of the items, comma separated
   custom_label: string | null; // eBay orders only: the custom label(s) of the items, comma separated
-  status: "pick" | "ship" | "shipped" | "dropship";
+  status: "pick" | "ship" | "shipped" | "dropship" | "complete"; // complete = already shipped (only listed under the Shipped / All filter)
   drop_ship: { job_id?: number; stage: string; label: string; po_number: number | null; problem: string | null } | null; // where its drop ship order is
   attention: string[];
   claimed_by: string | null; // the person's name
@@ -51,6 +51,7 @@ type Resp = { total: number; channels: string[]; items: Row[] };
 
 const LIMIT = 50;
 const STATUS: Record<Row["status"], { label: string; tone: "amber" | "blue" | "green" }> = {
+  complete: { label: "Shipped", tone: "green" },
   pick: { label: "To pick", tone: "amber" },
   ship: { label: "Picked · needs tracking", tone: "blue" },
   shipped: { label: "Shipped · waiting to be picked", tone: "green" },
@@ -65,6 +66,7 @@ export default function OrderQueue({ active }: { active: boolean }) {
   const [qInput, setQInput] = useState("");
   const [q, setQ] = useState("");
   const [channel, setChannel] = useState("");
+  const [show, setShow] = useState<"all" | "unshipped" | "shipped">("all"); // all orders on load; the filter is next to the sales channel one
   const [msg, setMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [open, setOpen] = useState<Row | null>(null);
@@ -92,6 +94,7 @@ export default function OrderQueue({ active }: { active: boolean }) {
       const p = new URLSearchParams({ offset: String(offset), limit: String(LIMIT) });
       if (q) p.set("q", q);
       if (channel) p.set("channel", channel);
+      p.set("show", show);
       const r = await api<Resp>(`/inventory/queue?${p.toString()}`);
       setRows(r.items);
       setTotal(r.total);
@@ -121,7 +124,7 @@ export default function OrderQueue({ active }: { active: boolean }) {
     } finally {
       setLoading(false);
     }
-  }, [offset, q, channel]);
+  }, [offset, q, channel, show]);
 
   // The newest copy of load, for code that runs after a request finishes (it must not read an old list setup)
   const loadRef = useRef(load);
@@ -189,7 +192,7 @@ export default function OrderQueue({ active }: { active: boolean }) {
     }
   }
 
-  const canSelect = (r: Row) => isAdmin && r.channel === "eBay" && r.status !== "dropship"; // nothing to pick or release on a drop ship
+  const canSelect = (r: Row) => isAdmin && r.channel === "eBay" && r.status !== "dropship" && r.status !== "complete"; // nothing to pick or release on a drop ship
   const selectable = rows.filter(canSelect);
   const allTicked = selectable.length > 0 && selectable.every((r) => selected.has(r.order_ref));
   const someTicked = selectable.some((r) => selected.has(r.order_ref));
@@ -240,6 +243,10 @@ export default function OrderQueue({ active }: { active: boolean }) {
 
   async function openRow(r: Row, takeOver = false) {
     setMsg(null);
+    if (r.status === "complete") {
+      setMsg(`${r.channel} order ${r.order_ref} has already shipped, so there is nothing left to pick.`);
+      return;
+    }
     if (r.status === "dropship") {
       setMsg(`${r.channel} order ${r.order_ref} is being drop shipped, so there is nothing to pick. Follow it on the Drop ship page, Activity tab. It leaves this list once ${r.channel} is told it shipped.`);
       return;
@@ -380,7 +387,7 @@ export default function OrderQueue({ active }: { active: boolean }) {
   return (
     <div className="space-y-3">
       <p className="text-xs text-gray-500">
-        Every order waiting to be picked or shipped, from all sales channels, oldest first. Click an order, or scan its
+        Every order from all sales channels: waiting orders first, oldest first, then orders shipped in the last 60 days. Use the filter to see only unshipped or only shipped orders. Click an order, or scan its
         order number, to work on it. <strong>Being picked by</strong> shows who already has an order open. <strong>Fulfillment source</strong> shows
         whether the parts come from one of our warehouses or from a drop ship.
       </p>
@@ -393,7 +400,7 @@ export default function OrderQueue({ active }: { active: boolean }) {
 
       <div className="flex flex-wrap items-end gap-2">
         <ClearableInput
-          className="min-w-[16rem] flex-1 rounded border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900"
+          className="w-full max-w-[22rem] min-w-[14rem] flex-1 rounded border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900"
           placeholder="Search title, order number, item number, custom label or SKU"
           value={qInput}
           onChange={(e) => setQInput(e.target.value)}
@@ -418,6 +425,19 @@ export default function OrderQueue({ active }: { active: boolean }) {
               {c}
             </option>
           ))}
+        </select>
+        <select
+          className={`${inputCls} !w-44`}
+          value={show}
+          onChange={(e) => {
+            setShow(e.target.value as "all" | "unshipped" | "shipped");
+            setOffset(0);
+          }}
+          aria-label="Shipped status"
+        >
+          <option value="all">All orders</option>
+          <option value="unshipped">Unshipped (to pick)</option>
+          <option value="shipped">Shipped</option>
         </select>
         <button type="button" className={btn2Cls} disabled={loading} onClick={() => { setMsg(null); void load(); }}>
           {loading ? "Loading…" : "Refresh"}
@@ -502,10 +522,10 @@ export default function OrderQueue({ active }: { active: boolean }) {
                   onKeyDown={(e) => {
                     if (e.key === "Enter") void openRow(r);
                   }}
-                  className={`cursor-pointer ${
+                  className={`${r.status === "complete" ? "cursor-default" : "cursor-pointer"} ${
                     r.urgent
                       ? "bg-red-100 hover:bg-red-200"
-                      : `hover:bg-gray-50 ${r.attention.length ? "bg-red-50" : r.status === "shipped" ? "bg-green-50" : ""}`
+                      : `hover:bg-gray-50 ${r.attention.length ? "bg-red-50" : r.status === "shipped" ? "bg-green-50" : r.status === "complete" ? "text-gray-600" : ""}`
                   }`}
                 >
                   {isAdmin && (
@@ -636,7 +656,7 @@ export default function OrderQueue({ active }: { active: boolean }) {
             {rows.length === 0 && (
               <tr>
                 <td colSpan={isAdmin ? 10 : 9} className="px-3 py-6 text-center text-gray-500">
-                  {loading ? "Loading…" : q || channel ? "No orders match." : "No orders waiting. Everything has been picked and shipped."}
+                  {loading ? "Loading…" : q || channel || show !== "all" ? "No orders match." : "No orders waiting. Everything has been picked and shipped."}
                 </td>
               </tr>
             )}
