@@ -142,6 +142,13 @@ export default function OrderQueue({ active }: { active: boolean }) {
     };
   }, [active, open, load]);
 
+  // Coming back to this tab (from Stock, Barcodes...) starts on All orders again, from the first page.
+  useEffect(() => {
+    if (!active) return;
+    setShow("");
+    setOffset(0);
+  }, [active]);
+
   // Wait for a pause in typing before searching.
   useEffect(() => {
     if (qInput.trim() === q) return;
@@ -406,7 +413,7 @@ export default function OrderQueue({ active }: { active: boolean }) {
           }}
         />
         <select
-          className={`${inputCls} !w-48`}
+          className={`${inputCls} !w-48 shrink-0`}
           value={channel}
           onChange={(e) => {
             setChannel(e.target.value.toLowerCase());
@@ -422,7 +429,7 @@ export default function OrderQueue({ active }: { active: boolean }) {
           ))}
         </select>
         <select
-          className={`${inputCls} !w-52`}
+          className={`${inputCls} !w-52 shrink-0`}
           value={show}
           onChange={(e) => {
             setShow(e.target.value as "" | "pick" | "ship" | "shipped");
@@ -435,7 +442,7 @@ export default function OrderQueue({ active }: { active: boolean }) {
           <option value="pick">Unshipped (unpicked)</option>
           <option value="ship">Unshipped (picked)</option>
         </select>
-        <button type="button" className={btn2Cls} disabled={loading} onClick={() => { setMsg(null); void load(); }}>
+        <button type="button" className={`${btn2Cls} !w-28 shrink-0 text-center`} disabled={loading} onClick={() => { setMsg(null); void load(); }}>
           {loading ? "Loading…" : "Refresh"}
         </button>
       </div>
