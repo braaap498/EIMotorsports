@@ -104,7 +104,7 @@ export default function KitPieceList({
                   {p.stock.map((x) => x.sku).join(", ") || "no matching single-part product"}
                 </span>
                 <span className="ml-auto text-lg font-semibold">{s.got + s.altGot} / {need}</span>
-                {ok ? <Badge tone="green">{s.altGot > 0 ? (s.got > 0 ? "split" : "alternative") : s.manual ? "manual" : "done"}</Badge> : <Badge tone="amber">{need - s.got - s.altGot} to go</Badge>}
+                {ok ? <Badge tone="green">{s.altGot > 0 ? (s.got > 0 ? "split" : "alternative") : s.manual ? "manual" : "scan"}</Badge> : <Badge tone="amber">{need - s.got - s.altGot} to go</Badge>}
               </div>
               {s.alt && s.altGot > 0 && (
                 <div className="mt-1 text-xs text-gray-700">
