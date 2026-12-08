@@ -213,7 +213,8 @@ export default function WebOrderShip({
   }
 
   // manualProduct: the part was found by EI SKU / catalog SKU / manufacturer # / label (barcode bad or not set up); it is checked exactly like a scan
-  async function handleScan(code: string, manualProduct?: Prod) {
+  async function handleScan(code: string, manualProduct?: Prod, qtyOverride?: number) {
+    const n = qtyOverride ?? perScan; // a manual pick can set its own quantity
     setFlash(null);
     setConfirming(false);
     if (!order) {
@@ -242,7 +243,7 @@ export default function WebOrderShip({
       if (!item || left(item) === 0) {
         // not a plain line that still needs this part: it may be a piece of a kit on the order
         const kits = order.items.filter((i) => kitOf(i)).map((i) => ({ kitId: i.product_id as number, units: pickUnits(i) }));
-        const hit = scanIntoKit(kits, kitParts, kitProg, r.product.id, perScan, !!manualProduct);
+        const hit = scanIntoKit(kits, kitParts, kitProg, r.product.id, n, !!manualProduct);
         if (hit && "error" in hit) {
           beep(false);
           setFlash({ kind: "error", text: hit.error });
@@ -263,7 +264,7 @@ export default function WebOrderShip({
         return;
       }
       const remaining = left(item);
-      if (perScan > remaining) {
+      if (n > remaining) {
         beep(false);
         setFlash({
           kind: "error",
@@ -274,11 +275,11 @@ export default function WebOrderShip({
         });
         return;
       }
-      setScanned((s) => ({ ...s, [item.product_id as number]: (s[item.product_id as number] ?? 0) + perScan }));
+      setScanned((s) => ({ ...s, [item.product_id as number]: (s[item.product_id as number] ?? 0) + n }));
       if (manualProduct) setManualPids((m) => ({ ...m, [item.product_id as number]: true }));
       setPerScan(1);
       beep(true);
-      setFlash({ kind: "success", text: `+${perScan}  ${item.sku} — ${item.title}` });
+      setFlash({ kind: "success", text: `+${n}  ${item.sku} — ${item.title}` });
     } catch (e) {
       beep(false);
       setFlash({ kind: "error", text: errMsg(e) });
@@ -549,7 +550,7 @@ export default function WebOrderShip({
         )}
       </div>
 
-      {order && stage === "pick" && <ManualPick qty={perScan} onConfirm={(p) => void handleScan(p.sku, p)} />}
+      {order && stage === "pick" && <ManualPick qty={perScan} onConfirm={(p, n) => void handleScan(p.sku, p, n)} />}
 
       {flash && <Notice kind={flash.kind}>{flash.text}</Notice>}
 

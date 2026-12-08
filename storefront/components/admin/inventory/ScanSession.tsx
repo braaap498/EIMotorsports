@@ -90,7 +90,8 @@ export default function ScanSession({
   }, [receive, reference, loadShipLines]);
 
   /** A part scanned (or picked by hand): a plain line, or a piece of a kit on this order. Returns false if it was refused. */
-  function place(product: Prod, barcodeId: number | null, manual: boolean): boolean {
+  function place(product: Prod, barcodeId: number | null, manual: boolean, qtyOverride?: number): boolean {
+    const n = qtyOverride ?? perScan; // a manual pick can set its own quantity
     const item = shipItems.find((i) => i.product_id === product.id);
     if (item && kitParts[item.product_id]?.length) {
       beep(false);
@@ -98,7 +99,7 @@ export default function ScanSession({
       return false;
     }
     if (!item) {
-      const hit = scanIntoKit(kitItems.map((i) => ({ kitId: i.product_id, units: i.units })), kitParts, kitProg, product.id, perScan, manual);
+      const hit = scanIntoKit(kitItems.map((i) => ({ kitId: i.product_id, units: i.units })), kitParts, kitProg, product.id, n, manual);
       if (hit && "error" in hit) {
         beep(false);
         setFlash({ kind: "error", text: hit.error });
@@ -124,16 +125,16 @@ export default function ScanSession({
         return false;
       }
       const have = lines.find((l) => l.product.id === product.id)?.qty ?? 0;
-      if (have + perScan > item.units) {
+      if (have + n > item.units) {
         beep(false);
         setFlash({ kind: "error", text: `This order needs only ${item.units} of ${item.sku}, and ${have} ${have === 1 ? "is" : "are"} already scanned.` });
         return false;
       }
     }
-    add(product, perScan, barcodeId);
+    add(product, n, barcodeId);
     if (manual) setManualPids((m) => ({ ...m, [product.id]: true }));
     beep(true);
-    setFlash({ kind: "success", text: `+${perScan}  ${product.sku} — ${product.title}${manual ? " (manual)" : ""}` });
+    setFlash({ kind: "success", text: `+${n}  ${product.sku} — ${product.title}${manual ? " (manual)" : ""}` });
     if (!keepQty) setPerScan(1);
     return true;
   }
@@ -320,8 +321,8 @@ export default function ScanSession({
           ))}
           <ManualPick
             qty={perScan}
-            onConfirm={(p) => {
-              place({ id: p.id, sku: p.sku, title: p.title, quantity_on_hand: p.quantity_on_hand, bin_location: p.bin_location, thumb: p.thumb }, null, true);
+            onConfirm={(p, n) => {
+              place({ id: p.id, sku: p.sku, title: p.title, quantity_on_hand: p.quantity_on_hand, bin_location: p.bin_location, thumb: p.thumb }, null, true, n);
               focus();
             }}
           />

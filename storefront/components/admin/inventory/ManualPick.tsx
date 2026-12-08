@@ -6,9 +6,10 @@ import { useState } from "react";
 import { btn2Cls, btnCls } from "../ui";
 import ProductPicker, { type PickRow } from "./ProductPicker";
 
-export default function ManualPick({ qty, onConfirm }: { qty: number; onConfirm: (p: PickRow) => void }) {
+export default function ManualPick({ qty, onConfirm }: { qty: number; onConfirm: (p: PickRow, qty: number) => void }) {
   const [open, setOpen] = useState(false);
   const [sel, setSel] = useState<PickRow | null>(null);
+  const [n, setN] = useState(1); // how many to enter for the chosen part: a pack of 5, or a kit piece that needs several
   const close = () => {
     setOpen(false);
     setSel(null);
@@ -23,19 +24,36 @@ export default function ManualPick({ qty, onConfirm }: { qty: number; onConfirm:
           {!sel ? (
             <>
               <p className="text-xs text-gray-600">Type the EI SKU, catalog SKU, manufacturer # or custom label, then click the part or its Use part button.</p>
-              <ProductPicker onPick={setSel} actionLabel="Use part" noKits />
+              <ProductPicker
+                onPick={(r) => {
+                  setSel(r);
+                  setN(Math.max(1, qty)); // starts at the "Quantity for next scan" box, then it can be changed here
+                }}
+                actionLabel="Use part"
+                noKits
+              />
             </>
           ) : (
             <div className="space-y-2 text-sm">
               <div>
-                Enter <b>+{qty}</b> of <b>{sel.sku}</b> — {sel.title} by hand, without scanning?
+                Enter <b>+{n}</b> of <b>{sel.sku}</b> — {sel.title} by hand, without scanning?
               </div>
+              <label className="flex items-center gap-2 text-sm font-medium text-gray-700">
+                <span>Quantity</span>
+                <input
+                  type="number"
+                  min={1}
+                  className="h-10 w-24 rounded-lg border-2 border-gray-400 bg-white px-3 text-center text-base text-gray-900 focus:border-black focus:outline-none"
+                  value={n}
+                  onChange={(e) => setN(Math.max(1, parseInt(e.target.value || "1", 10) || 1))}
+                />
+              </label>
               <div className="flex gap-2">
                 <button
                   type="button"
                   className={btnCls}
                   onClick={() => {
-                    onConfirm(sel);
+                    onConfirm(sel, n);
                     close();
                   }}
                 >
