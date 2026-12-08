@@ -400,7 +400,7 @@ export default function OrderQueue({ active }: { active: boolean }) {
 
       <div className="flex flex-wrap items-end gap-2">
         <ClearableInput
-          className="w-full max-w-[22rem] min-w-[14rem] flex-1 rounded border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900"
+          className="min-w-[16rem] flex-1 rounded border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900"
           placeholder="Search title, order number, item number, custom label or SKU"
           value={qInput}
           onChange={(e) => setQInput(e.target.value)}
