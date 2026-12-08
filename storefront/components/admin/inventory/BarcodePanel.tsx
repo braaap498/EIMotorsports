@@ -331,7 +331,20 @@ export default function BarcodePanel({ canEdit, active }: { canEdit: boolean; ac
                 {data.barcodes.map((b) => (
                   <li key={b.id} className="flex items-center justify-between gap-3 px-4 py-2 text-sm">
                     <span className="min-w-0">
-                      <span className="select-all font-mono">{b.code}</span>
+                      <span
+                        className="select-all font-mono"
+                        // select exactly the code on a double-click, whatever the browser would otherwise treat as the "word"
+                        onDoubleClick={(e) => {
+                          const sel = window.getSelection();
+                          if (!sel) return;
+                          const range = document.createRange();
+                          range.selectNodeContents(e.currentTarget);
+                          sel.removeAllRanges();
+                          sel.addRange(range);
+                        }}
+                      >
+                        {b.code}
+                      </span>
                       <span className="ml-2 select-none">
                         <Badge tone={b.kind === "shelf" ? "blue" : "gray"}>{KIND_LABEL[b.kind] ?? b.kind}</Badge>
                       </span>
