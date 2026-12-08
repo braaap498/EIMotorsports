@@ -1490,66 +1490,7 @@ _QUEUE_UNSHIPPED = """
   group by l.order_pk, l.amazon_order_id
 """
 
-# Orders already shipped in the last 60 days (same columns, status 'complete'), for the Shipped / All filter on Pick & ship.
-_QUEUE_SHIPPED = """
-  select 'Website'::text as channel, o.order_number as order_ref, o.shipped_at as placed_at,
-         coalesce((select sum(oi.quantity) from order_items oi where oi.order_id = o.id), 0)::int as units,
-         (select p.title from order_items oi join products p on p.id = oi.product_id
-           where oi.order_id = o.id order by oi.product_id limit 1) as first_title,
-         (select count(*) from order_items oi where oi.order_id = o.id)::int as line_count,
-         o.customer_name as sub, o.id as web_id, 'complete'::text as status,
-         null::text as ship_service, null::text as ship_name, null::text as ship_street1, null::text as ship_street2, null::text as ship_city, null::text as ship_state, null::text as ship_zip, null::text as ship_country, null::boolean as ship_via_hub,
-         null::text as custom_labels, null::text as ei_skus,
-         (select oi.product_id from order_items oi join products p on p.id = oi.product_id
-           where oi.order_id = o.id order by oi.product_id limit 1)::bigint as first_pid
-  from orders o
-  where o.shipped_at is not null and o.shipped_at > now() - interval '60 days'
-    and (:q = '' or o.order_number ilike :like or o.customer_name ilike :like
-         or exists (select 1 from order_items oi join products p on p.id = oi.product_id
-                     where oi.order_id = o.id and (p.title ilike :like or p.sku_display ilike :like)))
-  union all
-  select 'eBay'::text, l.ebay_order_id, min(o.shipped_at_ebay),
-         sum(l.quantity * coalesce(l.pieces_per_sale, 1))::int, min(coalesce(l.title, '')), count(*)::int, min(l.store), null::bigint,
-         'complete'::text,
-         min(o.shipping_service), min(o.ship_name), min(o.ship_street1), min(o.ship_street2), min(o.ship_city), min(o.ship_state), min(o.ship_zip), min(o.ship_country), bool_or(o.ship_via_hub),
-         string_agg(distinct nullif(trim(l.custom_label), ''), ', ' order by nullif(trim(l.custom_label), '')),
-         string_agg(distinct nullif(p.sku, 'EI-0000000'), ', ' order by nullif(p.sku, 'EI-0000000')),
-         (array_agg(l.product_id order by l.id) filter (where l.product_id is not null))[1]::bigint
-  from ebay_order_lines l
-  join ebay_orders o on o.id = l.order_pk
-  left join products p on p.id = l.product_id
-  where o.shipped_at_ebay is not null and o.shipped_at_ebay > now() - interval '60 days' and not coalesce(o.cancelled, false)
-    and (:q = '' or l.ebay_order_id ilike :like or l.ebay_item_id ilike :like or l.custom_label ilike :like
-         or l.title ilike :like or p.sku ilike :like or o.tracking_number ilike :like)
-  group by l.order_pk, l.ebay_order_id
-  having not bool_or(l.state = 'reserved')   -- an order with a part still waiting is in the unshipped list, never listed twice
-  union all
-  select 'Amazon'::text, l.amazon_order_id, min(o.shipped_at),
-         sum(l.quantity * coalesce(l.pieces_per_sale, 1))::int, min(coalesce(l.title, '')), count(*)::int, min(l.account), null::bigint,
-         'complete'::text,
-         null::text, null::text, null::text, null::text, null::text, null::text, null::text, null::text, null::boolean,
-         null::text, null::text,
-         (array_agg(l.product_id order by l.id) filter (where l.product_id is not null))[1]::bigint
-  from amazon_order_lines l
-  join amazon_orders o on o.id = l.order_pk
-  where not o.cancelled and o.shipped_at is not null and o.shipped_at > now() - interval '60 days'
-    and (:q = '' or l.amazon_order_id ilike :like or l.sku ilike :like or l.asin ilike :like
-         or l.title ilike :like or o.tracking_number ilike :like)
-  group by l.order_pk, l.amazon_order_id
-  having not bool_or(l.state = 'reserved')
-"""
-
-
-def _queue_cte(show: str) -> str:
-    """The order list as a CTE named q: show = 'unshipped' (waiting to be picked or shipped), 'shipped' (done, last 60 days) or 'all'."""
-    if show == "shipped":
-        return "with q as (" + _QUEUE_SHIPPED + "\n)\n"
-    if show == "all":
-        return "with q as (" + _QUEUE_UNSHIPPED + "\n  union all\n" + _QUEUE_SHIPPED + "\n)\n"
-    return "with q as (" + _QUEUE_UNSHIPPED + "\n)\n"
-
-
-_QUEUE_CTE = _queue_cte("unshipped")  # still used by other callers
+_QUEUE_CTE = "with q as (" + _QUEUE_UNSHIPPED + "\n)\n"
 
 
 _DS_STAGE_LABEL = {
@@ -1622,7 +1563,7 @@ def _ship_of(r) -> Optional[dict]:
 def order_queue(
     q: str = "",
     channel: str = "",
-    show: str = Query("unshipped", pattern="^(all|unshipped|shipped)$"),
+    status: str = Query("", pattern="^(pick|ship|shipped)?$", description="'' = all; pick = unshipped, not picked; ship = unshipped, picked; shipped = shipped on the channel but not picked here"),
     offset: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=200),
     db: Session = Depends(get_db),
@@ -1648,29 +1589,29 @@ def order_queue(
         "q": q.strip(),
         "like": f"%{q.strip()}%",
         "channel": channel.strip().lower(),
+        "status": status,
         "lim": limit,
         "off": offset,
         "ukeys": list(urgent),
     }
-    cte = _queue_cte(show)   # unshipped (default) | shipped (last 60 days, newest first) | all (unshipped first, then shipped)
     is_urgent = "((q.channel || '|' || q.order_ref) = any(cast(:ukeys as text[])))"
     main_total = db.execute(
-        text(cte + f"select count(*) from q where (:channel = '' or lower(q.channel) = :channel) and not {is_urgent}"),
+        text(_QUEUE_CTE + f"select count(*) from q where (:channel = '' or lower(q.channel) = :channel) and (:status = '' or q.status = :status) and not {is_urgent}"),
         params,
     ).scalar()
 
     def fetch(extra: str, lim_sql: str):
         return db.execute(
             text(
-                cte
+                _QUEUE_CTE
                 + f"""
                 select q.*, c.claimed_by
                 from q
                 left join inventory_order_claims c
                   on c.channel = q.channel and c.order_ref = q.order_ref
                  and c.heartbeat_at > now() - interval '{CLAIM_MINUTES} minutes'
-                where (:channel = '' or lower(q.channel) = :channel) and {extra}
-                order by (q.status = 'complete'), case when q.status <> 'complete' then q.placed_at end asc nulls last, q.placed_at desc nulls last, q.channel, q.order_ref
+                where (:channel = '' or lower(q.channel) = :channel) and (:status = '' or q.status = :status) and {extra}
+                order by q.placed_at asc nulls last, q.channel, q.order_ref
                 {lim_sql}
                 """
             ),
