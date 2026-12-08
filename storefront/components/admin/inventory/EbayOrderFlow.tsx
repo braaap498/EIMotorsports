@@ -258,9 +258,6 @@ export default function EbayOrderFlow({
         <Notice kind="info">
           Nothing is waiting on order <strong>{orderRef}</strong> any more. It was shipped, released or cancelled.
         </Notice>
-        <button type="button" className={btnCls} onClick={onClose}>
-          Back to all orders
-        </button>
       </div>
     );
   }
