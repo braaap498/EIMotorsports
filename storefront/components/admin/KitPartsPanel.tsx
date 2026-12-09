@@ -86,6 +86,38 @@ function highlight(value: string | null | undefined, query: string) {
   return parts.map((t, i) => (i % 2 === 1 ? <mark key={i} className="bg-yellow-200">{t}</mark> : t));
 }
 
+/** The custom label with each part (between the "xx" separators) selectable on its own: a double-click picks only that part, never the xx. */
+function LabelParts({ label }: { label: string }) {
+  const pieces = label.split(/(xx)/i); // keeps the separators so the label reads exactly as it is stored
+  return (
+    <span className="font-mono">
+      {pieces.map((t, i) =>
+        /^xx$/i.test(t) && i % 2 === 1 ? (
+          <span key={i} className="select-none text-gray-500">
+            {t}
+          </span>
+        ) : (
+          <span
+            key={i}
+            className="select-all"
+            title="Double-click to select this part"
+            onDoubleClick={(e) => {
+              const sel = window.getSelection();
+              if (!sel) return;
+              const range = document.createRange();
+              range.selectNodeContents(e.currentTarget);
+              sel.removeAllRanges();
+              sel.addRange(range);
+            }}
+          >
+            {t}
+          </span>
+        ),
+      )}
+    </span>
+  );
+}
+
 export default function KitPartsPanel({
   productId,
   parts,
@@ -571,7 +603,7 @@ export default function KitPartsPanel({
       )}
       <div className="rounded bg-gray-50 p-2 text-sm">
         <span className="text-xs text-gray-500">{keptCls ? "Custom label (kept as is): " : `Custom label ${dirty ? "after saving" : "now"}: `}</span>
-        <span className="font-mono">{cls || "(none yet)"}</span>
+        {cls ? <LabelParts label={cls} /> : <span className="font-mono">(none yet)</span>}
         {cls.length > 50 && <span className="ml-2 text-xs text-red-700">{cls.length} characters: eBay allows 50</span>}
       </div>
 
