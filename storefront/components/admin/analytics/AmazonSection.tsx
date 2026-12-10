@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, errMsg } from "../../../lib/adminApi";
 import { Notice, btn2Cls } from "../ui";
+import DropShipSection from "./DropShipSection";
 import {
   Card, Empty, HBars, Kpi, Legend, LineChart, StackedBars,
   money0, money2, num0, pct, type BarRow, type Series,
@@ -44,12 +45,13 @@ function monthRange(months: string[]): string[] {
 
 const fmtDate = (d: string) => new Date(d + "T00:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 
-export default function AmazonSection({ start, end }: { start?: string; end?: string }) {
+export default function AmazonSection({ start, end, sub = "overview", onSub }: { start?: string; end?: string; sub?: "overview" | "dropship"; onSub?: (s: "overview" | "dropship") => void }) {
   const [data, setData] = useState<Overview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [account, setAccount] = useState("all");
   const [itemBy, setItemBy] = useState<"revenue" | "units">("revenue");
+  const [tick, setTick] = useState(0);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -93,6 +95,17 @@ export default function AmazonSection({ start, end }: { start?: string; end?: st
 
   return (
     <div className="space-y-4">
+      <div className="flex flex-wrap gap-1 rounded-lg bg-gray-100 p-1 text-sm self-start w-fit">
+        {([["overview", "Overview"], ["dropship", "Drop ship"]] as const).map(([key, label]) => (
+          <button
+            key={key} type="button" onClick={() => onSub?.(key)}
+            className={`rounded-md px-3 py-1.5 font-medium ${sub === key ? "bg-white text-black shadow-sm" : "text-gray-600 hover:text-black"}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         {accountNames.length > 1 && (
           <div className="flex flex-wrap gap-1 rounded-lg bg-gray-100 p-1">
@@ -107,15 +120,17 @@ export default function AmazonSection({ start, end }: { start?: string; end?: st
             ))}
           </div>
         )}
-        {k?.first_date && k.last_date && <span className="text-xs text-gray-500">{fmtDate(k.first_date)} – {fmtDate(k.last_date)}</span>}
-        {loading && <span className="text-xs text-gray-400">Loading…</span>}
-        <button type="button" className={`${btn2Cls} ml-auto`} onClick={load} disabled={loading}>Reload</button>
+        {sub === "overview" && k?.first_date && k.last_date && <span className="text-xs text-gray-500">{fmtDate(k.first_date)} – {fmtDate(k.last_date)}</span>}
+        {sub === "overview" && loading && <span className="text-xs text-gray-400">Loading…</span>}
+        <button type="button" className={`${btn2Cls} ml-auto`} onClick={() => { load(); setTick((t) => t + 1); }} disabled={loading}>Reload</button>
       </div>
 
-      {error && <Notice kind="error">{error}</Notice>}
-      {data && k && k.orders === 0 && <Empty text="No Amazon orders in this account and date range." />}
+      {sub === "dropship" && <DropShipSection key={tick} channel="amazon" store={account} start={start} end={end} accent={AMAZON_COLOR} colorOf={colorOf} />}
 
-      {data && k && k.orders > 0 && view && (
+      {sub === "overview" && error && <Notice kind="error">{error}</Notice>}
+      {sub === "overview" && data && k && k.orders === 0 && <Empty text="No Amazon orders in this account and date range." />}
+
+      {sub === "overview" && data && k && k.orders > 0 && view && (
         <div className={loading ? "space-y-4 opacity-60 transition-opacity" : "space-y-4 transition-opacity"}>
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
             <Kpi label="Net sales" value={money0(net)} sub={`${money0(k.revenue)} before refunds`} accent={AMAZON_COLOR} />

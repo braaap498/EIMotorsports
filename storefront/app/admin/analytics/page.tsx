@@ -6,6 +6,7 @@ import { Notice, btn2Cls, inputCls } from "../../../components/admin/ui";
 import ImportPanel, { type StoreInfo } from "../../../components/admin/analytics/ImportPanel";
 import QuickBooksSection from "../../../components/admin/analytics/QuickBooksSection";
 import AmazonSection, { AMAZON_COLOR } from "../../../components/admin/analytics/AmazonSection";
+import DropShipSection from "../../../components/admin/analytics/DropShipSection";
 import InsightsSection, { useInsights, type InsightsView } from "../../../components/admin/analytics/InsightsSection";
 import {
   Card, Columns, Donut, Empty, HBars, Kpi, Legend, LineChart, PALETTE, StackedBars, TileMap,
@@ -58,12 +59,13 @@ function rangeFor(p: Preset, from: string, to: string): { start?: string; end?: 
 }
 
 type Tab = "ebay" | "quickbooks" | "amazon";
-type Sub = "overview" | InsightsView;
+type Sub = "overview" | InsightsView | "dropship";
 const SUBS: { key: Sub; label: string; hint: string }[] = [
   { key: "overview", label: "Overview", hint: "Sales, orders, products, places" },
   { key: "odd", label: "Odd patterns", hint: "Recent drops, gaps, spikes" },
   { key: "season", label: "Seasonality & inventory", hint: "What sells when, what is growing or fading" },
   { key: "buyers", label: "Buyers & patterns", hint: "Repeat buying, baskets, rhythms" },
+  { key: "dropship", label: "Drop ship", hint: "Orders a distributor ships for you: sales, cost, margin, speed, what gets stuck" },
 ];
 
 const DOW = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -141,12 +143,12 @@ export default function AnalyticsPage() {
   useEffect(() => {
     const [t, sb] = window.location.hash.replace("#", "").split("/");
     if (t === "quickbooks" || t === "amazon") setTabState(t);
-    if (sb === "odd" || sb === "season" || sb === "buyers") setSub(sb);
+    if (sb === "odd" || sb === "season" || sb === "buyers" || sb === "dropship") setSub(sb);
   }, []);
   const go = (t: Tab, sb: Sub) => {
     setTabState(t);
     setSub(sb);
-    window.history.replaceState(null, "", `#${t}${t === "ebay" && sb !== "overview" ? `/${sb}` : ""}`);
+    window.history.replaceState(null, "", `#${t}${(t === "ebay" && sb !== "overview") || (t === "amazon" && sb === "dropship") ? `/${sb}` : ""}`);
   };
 
   useEffect(() => { loadStores(); }, [loadStores]);
@@ -157,8 +159,8 @@ export default function AnalyticsPage() {
     stores.forEach((s, i) => m.set(s.store, PALETTE[i % PALETTE.length]));
     return m;
   }, [stores]);
-  const colorOf = (s: string) => storeColor.get(s) ?? PALETTE[7];
-  const insights = useInsights(tab === "ebay" && sub !== "overview" && tablesReady && stores.length > 0, store, range.start, range.end);
+  const colorOf = (s: string) => storeColor.get(s) ?? Array.from(storeColor).find(([k]) => k.toLowerCase() === s.toLowerCase())?.[1] ?? PALETTE[7];
+  const insights = useInsights(tab === "ebay" && sub !== "overview" && sub !== "dropship" && tablesReady && stores.length > 0, store, range.start, range.end);
 
   /* ---- derived chart data */
   const view = useMemo(() => {
@@ -210,7 +212,7 @@ export default function AnalyticsPage() {
         <div>
           <h1 className="text-2xl font-semibold">Analytics</h1>
           <p className="text-sm text-gray-500">
-            {tab === "ebay" ? "What sold, when, and to whom, from the eBay order reports of your stores." : tab === "amazon" ? "What sold on Amazon, with fees and estimated margin, from the Amazon order feed." : "What you spent and kept, from QuickBooks."}
+            {tab === "ebay" ? (sub === "dropship" ? "The orders a distributor ships for you: what they sold for, what they cost, margin, speed, and what gets stuck." : "What sold, when, and to whom, from the eBay order reports of your stores.") : tab === "amazon" ? "What sold on Amazon, with fees and estimated margin, from the Amazon order feed." : "What you spent and kept, from QuickBooks."}
           </p>
         </div>
         {tab === "ebay" && <button type="button" className={btn2Cls} onClick={() => setShowImport((v) => !v)}>{showImport ? "Hide data import" : "Add / update data"}</button>}
@@ -275,7 +277,7 @@ export default function AnalyticsPage() {
                   {new Date(k.last_date + "T00:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
                 </span>
               )}
-              {tab === "ebay" && (sub === "overview" ? loading : insights.loading) && <span className="text-xs text-gray-400">Loading…</span>}
+              {tab === "ebay" && sub !== "dropship" && (sub === "overview" ? loading : insights.loading) && <span className="text-xs text-gray-400">Loading…</span>}
             </div>
         </div>
       )}
@@ -293,7 +295,9 @@ export default function AnalyticsPage() {
             ))}
           </div>
 
-          {sub !== "overview" && <InsightsSection view={sub} data={insights.data} loading={insights.loading} error={insights.error} />}
+          {sub !== "overview" && sub !== "dropship" && <InsightsSection view={sub} data={insights.data} loading={insights.loading} error={insights.error} />}
+
+          {sub === "dropship" && <DropShipSection channel="ebay" store={store} start={range.start} end={range.end} accent={PALETTE[0]} colorOf={colorOf} />}
 
           {sub === "overview" && (
             <>
@@ -477,7 +481,7 @@ export default function AnalyticsPage() {
         </>
       )}
 
-      {tab === "amazon" && <AmazonSection start={range.start} end={range.end} />}
+      {tab === "amazon" && <AmazonSection start={range.start} end={range.end} sub={sub === "dropship" ? "dropship" : "overview"} onSub={(s) => go("amazon", s)} />}
       {tab === "quickbooks" && <QuickBooksSection start={range.start} end={range.end} />}
     </div>
   );
