@@ -46,7 +46,7 @@ function yearsText(ys: number[]): string {
 
 /* ------------------------------------------------------------ 1. choose */
 
-function Choose({ onStart, batches }: { onStart: (plans: Plan[], mold: Mold, showMpn: boolean) => void; batches: BatchRow[] }) {
+function Choose({ onStart, batches, onDeleteBatch }: { onStart: (plans: Plan[], mold: Mold, showMpn: boolean) => void; batches: BatchRow[]; onDeleteBatch: (b: BatchRow) => void | Promise<void> }) {
   const [q, setQ] = useState("");
   const [found, setFound] = useState<Product[] | null>(null);
   const [picked, setPicked] = useState<Map<number, Product>>(new Map());
@@ -113,7 +113,10 @@ function Choose({ onStart, batches }: { onStart: (plans: Plan[], mold: Mold, sho
                   <span className="font-mono text-xs text-gray-500">{b.batch_id}</span> {b.drafts} drafts, {b.reviewed} reviewed
                   {b.listed > 0 && `, ${b.listed} listed`}
                 </span>
-                <a className={btn2Cls} href={`/admin/ebay-batch?batch=${b.batch_id}`}>Review</a>
+                <span className="flex gap-2">
+                  <a className={btn2Cls} href={`/admin/ebay-batch?batch=${b.batch_id}`}>Review</a>
+                  {b.drafts > b.listed && <button type="button" className={dangerCls} onClick={() => void onDeleteBatch(b)}>Delete</button>}
+                </span>
               </li>
             ))}
           </ul>
@@ -392,8 +395,18 @@ function Review({ batchId }: { batchId: string }) {
   async function del() {
     if (!sel.size || !window.confirm(`Delete ${sel.size} draft${sel.size === 1 ? "" : "s"}? Nothing on eBay changes.`)) return;
     try {
-      await api(`/ebay-batch/batch/${batchId}/delete`, { method: "POST", body: { copy_ids: [...sel] } });
+      const r = await api<{ deleted: number; remaining: number }>(`/ebay-batch/batch/${batchId}/delete`, { method: "POST", body: { copy_ids: [...sel] } });
       setSel(new Set());
+      if (r.remaining === 0) { window.location.href = "/admin/ebay-batch"; return; }
+      await load();
+    } catch (e) { setError(errMsg(e)); }
+  }
+  async function delAll() {
+    const n = rows ? rows.filter((r) => r.status === "draft").length : 0;
+    if (!window.confirm(`Delete this whole batch (${n} draft${n === 1 ? "" : "s"})? Nothing on eBay changes. Drafts already listed are kept.`)) return;
+    try {
+      const r = await api<{ deleted: number; remaining: number }>(`/ebay-batch/batch/${batchId}/delete-all`, { method: "POST" });
+      if (r.remaining === 0) { window.location.href = "/admin/ebay-batch"; return; }
       await load();
     } catch (e) { setError(errMsg(e)); }
   }
@@ -426,6 +439,7 @@ function Review({ batchId }: { batchId: string }) {
         <button type="button" className={btn2Cls} disabled={!sel.size} onClick={() => void mark([...sel], true)}>Mark selected reviewed</button>
         <button type="button" className={btn2Cls} disabled={!sel.size} onClick={() => void mark([...sel], false)}>Mark not reviewed</button>
         <button type="button" className={dangerCls} disabled={!sel.size} onClick={() => void del()}>Delete selected</button>
+        <button type="button" className={dangerCls} disabled={!drafts.length} onClick={() => void delAll()}>Delete entire batch</button>
       </div>
       <div className="overflow-x-auto rounded border border-gray-200">
         <table className="w-full text-left text-sm">
@@ -491,6 +505,15 @@ function Inner() {
     api<{ batches: BatchRow[] }>("/ebay-batch/batches").then((r) => setBatches(r.batches)).catch(() => setBatches([]));
   }, [reviewId, plans]);
 
+  async function deleteBatch(b: BatchRow) {
+    if (!window.confirm(`Delete batch ${b.batch_id} (${b.drafts - b.listed} draft${b.drafts - b.listed === 1 ? "" : "s"})? Nothing on eBay changes. Drafts already listed are kept.`)) return;
+    try {
+      await api(`/ebay-batch/batch/${b.batch_id}/delete-all`, { method: "POST" });
+      const r = await api<{ batches: BatchRow[] }>("/ebay-batch/batches");
+      setBatches(r.batches);
+    } catch { /* leave the list as it is */ }
+  }
+
   if (reviewId) return <Review batchId={reviewId} />;
   if (plans && mold) {
     if (idx >= plans.length) {
@@ -506,13 +529,13 @@ function Inner() {
         batchId={batchId} onBatch={setBatchId} onNext={() => setIdx(idx + 1)} />
     );
   }
-  return <Choose batches={batches} onStart={(p, m, mpn) => { setPlans(p); setMold(m); setShowMpn(mpn); setIdx(0); }} />;
+  return <Choose batches={batches} onDeleteBatch={deleteBatch} onStart={(p, m, mpn) => { setPlans(p); setMold(m); setShowMpn(mpn); setIdx(0); }} />;
 }
 
 export default function EbayBatchPage() {
   return (
     <div className="mx-auto max-w-4xl space-y-4 p-4">
-      <h1 className="text-xl font-semibold">Batch listings</h1>
+      <h2 className="text-lg font-semibold">Batch listings</h2>
       <Suspense fallback={<p className="text-sm text-gray-500">Loading…</p>}>
         <Inner />
       </Suspense>

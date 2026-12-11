@@ -14,6 +14,7 @@ list step in ebay_copy.py are the only way a draft goes live. Nothing is sent to
   GET  /batch/{batch_id}       the drafts of a batch, for the review screen
   POST /batch/{batch_id}/reviewed  {copy_ids, reviewed}
   POST /batch/{batch_id}/delete    {copy_ids}  delete drafts of the batch that are still drafts
+  POST /batch/{batch_id}/delete-all  delete every draft of the batch that is still a draft (listed ones are kept)
 
 The mold is an existing listing (or a draft) of ANY product. It supplies what is the same for every listing: category, shipping and
 return rules or business policies, location, handling time, store categories, best-offer setting. The product supplies the rest
@@ -429,10 +430,23 @@ def mark_reviewed(batch_id: str, body: IdsIn, db: Session = Depends(get_db)):
     return {"updated": r.rowcount}
 
 
+def _remaining(db: Session, batch_id: str) -> int:
+    return int(db.execute(text("select count(*) from ebay_listing_copies where data->>'batch_id' = :b"), {"b": batch_id}).scalar() or 0)
+
+
 @router.post("/batch/{batch_id}/delete")
 def delete_drafts(batch_id: str, body: IdsIn, db: Session = Depends(get_db)):
     r = db.execute(
         text("delete from ebay_listing_copies where id = any(cast(:ids as bigint[])) and data->>'batch_id' = :b and status = 'draft'"),
         {"ids": body.copy_ids, "b": batch_id})
     db.commit()
-    return {"deleted": r.rowcount}
+    return {"deleted": r.rowcount, "remaining": _remaining(db, batch_id)}
+
+
+@router.post("/batch/{batch_id}/delete-all")
+def delete_batch(batch_id: str, db: Session = Depends(get_db)):
+    """Throw the whole batch away: every draft still in draft status. Anything already listed on eBay is left alone."""
+    r = db.execute(
+        text("delete from ebay_listing_copies where data->>'batch_id' = :b and status = 'draft'"), {"b": batch_id})
+    db.commit()
+    return {"deleted": r.rowcount, "remaining": _remaining(db, batch_id)}

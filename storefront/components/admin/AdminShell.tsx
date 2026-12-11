@@ -60,11 +60,17 @@ const STORE_API_TABS: Tab[] = [
   { href: "/admin/merge-link", label: "Merge and link products", match: ["/admin/merge-link", "/admin/cleanup", "/admin/ebay-new"] },
 ];
 
+// New listings: one listing at a time, or a batch of drafts (one per machine) for review. Shown as a second row of
+// tabs when the New listings tab is open.
+const NEW_LISTING_TABS: Tab[] = [
+  { href: "/admin/ebay-copy", label: "Single listing" },
+  { href: "/admin/ebay-batch", label: "Batch listings" },
+];
+
 // Sub-pages shown as tabs under the eBay button: Listings and Orders on the left, then Store API.
 const EBAY_TABS: Tab[] = [
   { href: "/admin/ebay-listings", label: "Listings", match: ["/admin/ebay-listings", "/admin/ebay-edit"] },
-  { href: "/admin/ebay-copy", label: "New listing" },
-  { href: "/admin/ebay-batch", label: "Batch listings" },
+  { href: "/admin/ebay-copy", label: "New listings", match: NEW_LISTING_TABS.flatMap((t) => t.match ?? [t.href]) },
   { href: "/admin/ebay-sales", label: "Orders" },
   { href: "/admin/dropship", label: "Drop ship" },
   { href: "/admin/ebay-stores", label: "Store API", match: STORE_API_TABS.flatMap((t) => t.match ?? [t.href]) },
@@ -93,11 +99,11 @@ const MENU_KEY = "adminFromMenu";
 
 function pageName(full: string): string {
   const path = full.split("?")[0].replace(/\/+$/, "");
-  const exact = [...NAV, ...EBAY_TABS, ...AMAZON_TABS, ...STORE_API_TABS, ...FITMENT_TABS].find((n) => n.href === path);
+  const exact = [...NAV, ...EBAY_TABS, ...NEW_LISTING_TABS, ...AMAZON_TABS, ...STORE_API_TABS, ...FITMENT_TABS].find((n) => n.href === path);
   if (exact) return exact.label;
   if (/^\/admin\/products\/new$/.test(path)) return "New product";
   if (/^\/admin\/products\/[^/]+$/.test(path)) return "Product";
-  const parent = [...NAV, ...EBAY_TABS, ...AMAZON_TABS, ...STORE_API_TABS, ...FITMENT_TABS]
+  const parent = [...NAV, ...EBAY_TABS, ...NEW_LISTING_TABS, ...AMAZON_TABS, ...STORE_API_TABS, ...FITMENT_TABS]
     .filter((n) => n.href !== "/admin" && path.startsWith(n.href + "/"))
     .sort((a, b) => b.href.length - a.href.length)[0];
   return parent ? parent.label : "the previous page";
@@ -485,6 +491,25 @@ export default function AdminShell({ children }: { children: ReactNode }) {
                       })}
                     </div>
                   ))}
+                  {NEW_LISTING_TABS.some((t) => tabOn(t, pathname)) && (
+                    <div className="mb-4 flex flex-wrap gap-2 border-t border-gray-100 pt-3">
+                      {NEW_LISTING_TABS.map((t) => {
+                        const on = tabOn(t, pathname);
+                        return (
+                          <Link
+                            key={t.href}
+                            href={t.href}
+                            onClick={markMenuClick}
+                            className={`whitespace-nowrap rounded border px-3 py-1 text-sm ${
+                              on ? "border-black bg-gray-900 text-white" : "border-gray-300 text-gray-600 hover:border-gray-500 hover:text-gray-900"
+                            }`}
+                          >
+                            {t.label}
+                          </Link>
+                        );
+                      })}
+                    </div>
+                  )}
                   {STORE_API_TABS.some((t) => tabOn(t, pathname)) && (
                     <div className="mb-4 flex flex-wrap gap-2 border-t border-gray-100 pt-3">
                       {STORE_API_TABS.map((t) => {
