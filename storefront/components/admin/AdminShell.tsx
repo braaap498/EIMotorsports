@@ -63,7 +63,7 @@ const STORE_API_TABS: Tab[] = [
 // New listings: one listing at a time, or a batch of drafts (one per machine) for review. Shown as a second row of
 // tabs when the New listings tab is open.
 const NEW_LISTING_TABS: Tab[] = [
-  { href: "/admin/ebay-copy", label: "Single listing" },
+  { href: "/admin/ebay-copy", label: "Single listings" },
   { href: "/admin/ebay-batch", label: "Batch listings" },
 ];
 

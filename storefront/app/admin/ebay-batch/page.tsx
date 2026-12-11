@@ -534,7 +534,7 @@ function Inner() {
 
 export default function EbayBatchPage() {
   return (
-    <div className="mx-auto max-w-4xl space-y-4 p-4">
+    <div className="space-y-4">
       <h2 className="text-lg font-semibold">Batch listings</h2>
       <Suspense fallback={<p className="text-sm text-gray-500">Loading…</p>}>
         <Inner />
