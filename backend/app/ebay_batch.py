@@ -98,7 +98,8 @@ def find_molds(q: str = "", db: Session = Depends(get_db)):
     if not ws:
         return {"listings": [], "drafts": []}
     params = {f"w{i}": f"%{w}%" for i, w in enumerate(ws)}
-    cond = " and ".join(f"coalesce(r.title, a.title, p.title) ilike :w{i}" for i in range(len(ws)))
+    # each word may be in the title or be (part of) the item number, so pasting an item number finds the listing
+    cond = " and ".join(f"(coalesce(r.title, a.title, p.title) ilike :w{i} or {_DIG} ilike :w{i})" for i in range(len(ws)))
     rows = db.execute(
         text(
             f"""
@@ -116,7 +117,7 @@ def find_molds(q: str = "", db: Session = Depends(get_db)):
     ).all()
     drafts = []
     try:
-        dc = " and ".join(f"(data->>'title') ilike :w{i}" for i in range(len(ws)))
+        dc = " and ".join(f"((data->>'title') ilike :w{i} or coalesce(new_item_id, '') ilike :w{i} or coalesce(source_item_id, '') ilike :w{i})" for i in range(len(ws)))
         drafts = [{"copy_id": r.id, "store": r.store, "title": r.title or ""} for r in db.execute(
             text(f"select id, store, data->>'title' as title from ebay_listing_copies where status = 'draft' and coalesce(store, '') <> '' and {dc} "
                  "order by updated_at desc limit 15"), params).all()]
