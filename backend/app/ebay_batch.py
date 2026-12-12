@@ -289,7 +289,7 @@ def titles(body: TitleIn, db: Session = Depends(get_db)):
         ms = [m for m in ms if m["model_id"] in set(body.model_ids)]
     base, remove = _title_base(p, body.mode, body.base, body.show_mpn)
     out = []
-    for m in ms[:12]:
+    for m in ms:
         t, notes = build_title(m["make"], m["model"], m["years"], base, remove)
         out.append({"model_id": m["model_id"], "make": m["make"], "model": m["model"], "title": t, "length": len(t), "notes": notes})
     return {"titles": out, "machines": len(ms)}

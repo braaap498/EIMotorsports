@@ -307,10 +307,10 @@ function Choose({ onStart, batches, onDeleteBatch }: { onStart: (plans: Plan[], 
 /* ---------------------------------------------------- 2. one product */
 
 function BuildProduct({
-  plan, index, total, mold, showMpn, ship, batchId, onBatch, onNext,
+  plan, index, total, mold, showMpn, ship, batchId, onBatch, onNext, onFinish, onCancel,
 }: {
   plan: Plan; index: number; total: number; mold: Mold; showMpn: boolean; ship: Ship; batchId: string | null;
-  onBatch: (id: string) => void; onNext: () => void;
+  onBatch: (id: string) => void; onNext: () => void; onFinish: () => void; onCancel: () => void;
 }) {
   const open = plan.machines.filter((m) => m.draft_id === null);
   const [mode, setMode] = useState<"custom" | "product">("custom");
@@ -430,7 +430,7 @@ function BuildProduct({
         </label>
         {tErr && <Notice kind="error">{tErr}</Notice>}
         {titles.length > 0 && (
-          <ul className="rounded border border-gray-200 bg-gray-50 p-3 text-sm">
+          <ul className="max-h-80 overflow-auto rounded border border-gray-200 bg-gray-50 p-3 text-sm">
             {titles.map((t) => (
               <li key={t.model_id} className="py-0.5">
                 {t.title} <span className={`text-xs ${t.length > 80 ? "text-red-600" : "text-gray-400"}`}>{t.length}</span>
@@ -522,6 +522,12 @@ function BuildProduct({
         <button type="button" className={finished ? btnCls : btn2Cls} disabled={working} onClick={onNext}>
           {index + 1 < total ? (finished ? "Next product" : "Skip this product") : finished ? "Review the drafts" : "Skip and finish"}
         </button>
+        {index + 1 < total && (
+          <button type="button" className={btn2Cls} disabled={working} onClick={onFinish}>
+            {finished ? "Finish here" : "Skip the rest and finish"}
+          </button>
+        )}
+        <button type="button" className={btn2Cls} disabled={working} onClick={onCancel}>Cancel all</button>
       </div>
     </div>
   );
@@ -649,6 +655,10 @@ function Review({ batchId }: { batchId: string }) {
 
 /* -------------------------------------------------------------- page */
 
+function skippedText(titles: string[]): string {
+  return `Skipped ${titles.length} product${titles.length === 1 ? "" : "s"} that already ${titles.length === 1 ? "has" : "have"} drafts for every machine: ${titles.join("; ")}. Delete those drafts to make them again.`;
+}
+
 function Inner() {
   const params = useSearchParams();
   const reviewId = params.get("batch");
@@ -659,6 +669,7 @@ function Inner() {
   const [idx, setIdx] = useState(0);
   const [batchId, setBatchId] = useState<string | null>(null);
   const [batches, setBatches] = useState<BatchRow[]>([]);
+  const [skipped, setSkipped] = useState<string[]>([]);
 
   useEffect(() => {
     if (reviewId || plans) return;
@@ -679,17 +690,30 @@ function Inner() {
     if (idx >= plans.length) {
       return batchId ? <Review batchId={batchId} /> : (
         <div className="space-y-3">
+          {skipped.length > 0 && <Notice>{skippedText(skipped)}</Notice>}
           <Notice>No drafts were made.</Notice>
-          <button type="button" className={btn2Cls} onClick={() => { setPlans(null); setIdx(0); }}>Start over</button>
+          <button type="button" className={btn2Cls} onClick={() => { setPlans(null); setIdx(0); setSkipped([]); }}>Start over</button>
         </div>
       );
     }
     return (
-      <BuildProduct key={plans[idx].id} plan={plans[idx]} index={idx} total={plans.length} mold={mold} showMpn={showMpn} ship={ship}
-        batchId={batchId} onBatch={setBatchId} onNext={() => setIdx(idx + 1)} />
+      <div className="space-y-3">
+        {skipped.length > 0 && <Notice>{skippedText(skipped)}</Notice>}
+        <BuildProduct key={plans[idx].id} plan={plans[idx]} index={idx} total={plans.length} mold={mold} showMpn={showMpn} ship={ship}
+          batchId={batchId} onBatch={setBatchId} onNext={() => setIdx(idx + 1)} onFinish={() => setIdx(plans.length)}
+          onCancel={() => {
+            if (batchId && !window.confirm("Stop here and go back to the start? Drafts already made are kept. You can delete them from the batch list on the first page.")) return;
+            setPlans(null); setIdx(0); setBatchId(null); setSkipped([]);
+          }} />
+      </div>
     );
   }
-  return <Choose batches={batches} onDeleteBatch={deleteBatch} onStart={(p, m, mpn, sh) => { setPlans(p); setMold(m); setShowMpn(mpn); setShip(sh); setIdx(0); }} />;
+  return <Choose batches={batches} onDeleteBatch={deleteBatch} onStart={(p, m, mpn, sh) => {
+    // a product whose machines all have drafts already is skipped; delete those drafts and select it again to make them again
+    const done = (x: Plan) => x.machines.length > 0 && x.machines.every((mm) => mm.draft_id !== null);
+    setSkipped(p.filter(done).map((x) => x.title));
+    setPlans(p.filter((x) => !done(x))); setMold(m); setShowMpn(mpn); setShip(sh); setIdx(0); setBatchId(null);
+  }} />;
 }
 
 export default function EbayBatchPage() {
