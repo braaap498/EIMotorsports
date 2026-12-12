@@ -1,8 +1,8 @@
 """
 Batch eBay drafts: one DRAFT per machine (make + model) for each of many products, held for review before anything is listed.
-A machine eBay's vehicle list has no name for (a trim such as "GSX 600 Limited", a track length such as "Summit 800 X 151") is folded into
-the draft of the eBay model its name starts with: its years join that draft, compat rows only use names eBay lists, and the machine is named
-in the description's Fits line.
+A machine eBay's vehicle list has no name for (a trim such as "GSX 600 Limited", a track length such as "Summit 800 X 151") is placed under
+the eBay model its name starts with. Each trim is a draft of its own, with the trim in the title and compat rows for the eBay model; the
+track lengths of one trim share one draft and are named in the description's Fits line.
 
 Mounted at /admin/ebay-batch/* (owner/admin only). It only BUILDS drafts, in the same table and shape as ebay_newdraft.py
 (ebay_listing_copies, status 'draft'), so the existing editor (/admin/ebay-copy?id=), the VerifyAddFixedPriceItem preview and the
@@ -172,13 +172,30 @@ def _drafted_models(db: Session, product_id: int) -> dict[int, int]:
     return {int(r.m): int(r.id) for r in rows}
 
 
-def _ebay_group_keys(db: Session, category_id: str, machines: list[dict]) -> dict[int, tuple[str, str, bool]]:
-    """{model_id: (eBay make, eBay model, exact)} for the machines eBay's lists can place. exact is False for a machine whose name
-    eBay does not list but that starts with one eBay does (GSX 600 Limited -> GSX 600, Summit 800 X 144 -> Summit 800): it is a trim or
-    a track length of that model. A machine eBay cannot place at all is left out of the answer."""
+_TRACK = re.compile(r"^1\d\d$")     # a track length: 144, 151, 159, 162 ...
+
+
+def _split_trim(model: str, parent: str, nk) -> str:
+    """What follows the eBay model's name in ours, without a track length: "MX Z 600 X-RS" after "MXZ 600" -> "X-RS"."""
+    need, seen, i = len(nk(parent)), 0, 0
+    while i < len(model) and seen < need:
+        if nk(model[i]):
+            seen += 1
+        i += 1
+    words = model[i:].split()
+    while words and _TRACK.match(words[-1]):
+        words.pop()
+    return " ".join(words).strip(" -,/")
+
+
+def _ebay_group_keys(db: Session, category_id: str, machines: list[dict]) -> dict[int, tuple[str, str, bool, str]]:
+    """{model_id: (eBay make, eBay model, exact, trim)} for the machines eBay's lists can place. exact is False for a machine whose name
+    eBay does not list but that starts with one eBay does (GSX 600 Limited -> GSX 600, Summit 800 X 144 -> Summit 800). trim is what is
+    left of its name after the eBay model, without a track length ("Limited", "X"): each trim is a listing of its own, and the track
+    lengths of one trim share it. A machine eBay cannot place at all is left out of the answer."""
     from app import ebay_vocab as ev
     from app.ebay_newdraft import _ebay_names
-    out: dict[int, tuple[str, str, bool]] = {}
+    out: dict[int, tuple[str, str, bool, str]] = {}
     try:
         have = ev.properties(category_id)
         make_name = next((p for p in have if p.lower() == "make"), "Make")
@@ -198,7 +215,7 @@ def _ebay_group_keys(db: Session, category_id: str, machines: list[dict]) -> dic
             models = models_by_make[emake]
             exact = ev._pick(models, [mo for mk, mo in cands if ev.nk(mk) == ev.nk(emake)] + [m["model"]])
             if exact:
-                out[m["model_id"]] = (emake, exact, True)
+                out[m["model_id"]] = (emake, exact, True, "")
                 continue
             mine = ev.nk(m["model"])
             best = ""
@@ -211,7 +228,7 @@ def _ebay_group_keys(db: Session, category_id: str, machines: list[dict]) -> dic
                 if len(nx) > len(ev.nk(best)):
                     best = x
             if best:
-                out[m["model_id"]] = (emake, best, False)
+                out[m["model_id"]] = (emake, best, False, _split_trim(m["model"], best, ev.nk))
         except Exception:
             db.rollback()
             continue
@@ -437,17 +454,19 @@ def create(body: CreateIn, db: Session = Depends(get_db), user: AuthUser = Depen
     groups: dict[tuple, list[dict]] = {}
     for m in chosen:
         k = keys.get(m["model_id"])
-        groups.setdefault(("e", k[0].lower(), k[1].lower()) if k else ("m", m["model_id"]), []).append(m)
+        groups.setdefault(("e", k[0].lower(), k[1].lower(), k[3].lower()) if k else ("m", m["model_id"]), []).append(m)
     for gk, members in groups.items():
         anchor = min(x["model_id"] for x in members)
         if anchor not in want:
             continue                         # another call makes this draft
         k = keys.get(members[0]["model_id"])
-        exact = [x for x in members if keys.get(x["model_id"], (0, 0, False))[2]]
+        exact = [x for x in members if keys.get(x["model_id"], (0, 0, False, ""))[2]]
         primary = exact[0] if exact else None
         others = [x for x in members if x is not primary]
+        trim = k[3] if k else ""
         make = primary["make"] if primary else (k[0] if k else members[0]["make"])
-        model = primary["model"] if primary else (k[1] if k else members[0]["model"])
+        # a trim is part of the title ("MXZ 600 X-RS"), in eBay's spelling of the model; track lengths only go in the description
+        model = primary["model"] if primary else ((f"{k[1]} {trim}".strip()) if k else members[0]["model"])
         years = sorted({y for x in members for y in x["years"]})
         name = f"{make} {model}" + (f" (+{len(others)} more)" if others and primary else f" ({len(members)} machines)" if len(members) > 1 else "")
         hit = [drafted[x["model_id"]] for x in members if x["model_id"] in drafted]
@@ -465,8 +484,9 @@ def create(body: CreateIn, db: Session = Depends(get_db), user: AuthUser = Depen
             notes = list(tnotes)
             if len(members) > 1:
                 extra = [f"{x['make']} {x['model']}" for x in others]
-                notes.append(f"Also covers {', '.join(extra)}: eBay's list has no entry for {'it' if len(extra) == 1 else 'them'}, so " +
-                             f"{'it is' if len(extra) == 1 else 'they are'} counted under {make} {model} and named in the description.")
+                notes.append(f"Also covers {', '.join(extra)} (other track lengths of the same machine), named in the description.")
+            if k and not k[2]:
+                notes.append(f"eBay's list has no entry for {make} {model}, so the compatibility rows are for {k[0]} {k[1]}.")
             if not description:
                 desc = f"<p>{title}</p><div><b>Fits:</b> {line}</div>"
             elif not found:
@@ -475,7 +495,7 @@ def create(body: CreateIn, db: Session = Depends(get_db), user: AuthUser = Depen
             # compat: a folded machine's rows are sent as the eBay model they were folded into
             use_rows = []
             for x in members:
-                if x is primary or keys.get(x["model_id"], (0, 0, False))[2] or not k:
+                if x is primary or keys.get(x["model_id"], (0, 0, False, ""))[2] or not k:
                     use_rows += list(x["rows"])
                 else:
                     pid_ = primary["model_id"] if primary else x["model_id"]
