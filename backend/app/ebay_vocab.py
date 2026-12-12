@@ -324,7 +324,9 @@ def convert_with_ebay(db: Session, product_id: int, category_id: str, rows=None,
                 seen.add(key)
                 out.append({"pairs": pairs, "notes": ""})
         if missing:
-            notes.append(f"{make} {model}: {_years_text(missing)} {'is' if len(missing) == 1 else 'are'} not in eBay's list for {ebay_make} {ebay_model}, so left out.")
+            have = sorted(int(y) for y in ok_years if str(y).isdigit())
+            listed = f"eBay lists {_years_text(have)} for it." if have else "eBay lists no years for it."
+            notes.append(f"{make} {model}: {_years_text(missing)} {'is' if len(missing) == 1 else 'are'} not in eBay's list for {ebay_make} {ebay_model}, so left out. {listed}")
         for disp, ys in sorted(lost_subs.items()):
             notes.append(f"{make} {model} {disp}: eBay does not list this submodel for {_years_text(ys)}, so left out.")
     if len(out) > MAX_COMPAT_ROWS:
