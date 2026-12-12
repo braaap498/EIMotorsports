@@ -1,5 +1,8 @@
 """
 Batch eBay drafts: one DRAFT per machine (make + model) for each of many products, held for review before anything is listed.
+A machine eBay's vehicle list has no name for (a trim such as "GSX 600 Limited", a track length such as "Summit 800 X 151") is folded into
+the draft of the eBay model its name starts with: its years join that draft, compat rows only use names eBay lists, and the machine is named
+in the description's Fits line.
 
 Mounted at /admin/ebay-batch/* (owner/admin only). It only BUILDS drafts, in the same table and shape as ebay_newdraft.py
 (ebay_listing_copies, status 'draft'), so the existing editor (/admin/ebay-copy?id=), the VerifyAddFixedPriceItem preview and the
@@ -9,7 +12,7 @@ list step in ebay_copy.py are the only way a draft goes live. Nothing is sent to
   GET  /molds?q=               existing listings (active, ended, ...) and drafts that can be the mold
   POST /plan                   {product_ids}  each product's machines and years, which look already listed or drafted
   POST /titles                 {product_id, mode, base, show_mpn, model_ids?}  sample titles, nothing saved
-  POST /create                 {product_id, store, mold, mode, base, show_mpn, model_ids, batch_id?}  save up to 25 drafts
+  POST /create                 {product_id, store, mold, mode, base, show_mpn, model_ids, selected?, batch_id?}  save up to 25 drafts (machines folded into one draft count once)
   GET  /batches                recent batches
   GET  /batch/{batch_id}       the drafts of a batch, for the review screen
   POST /batch/{batch_id}/reviewed  {copy_ids, reviewed}
@@ -153,14 +156,65 @@ def _listing_titles(db: Session, product_id: int) -> list[str]:
 
 
 def _drafted_models(db: Session, product_id: int) -> dict[int, int]:
+    """{model_id: draft id}, including machines that were folded into another machine's draft (machine_model_ids)."""
     try:
         rows = db.execute(
             text("select cast(data->>'machine_model_id' as bigint) as m, id from ebay_listing_copies "
-                 "where product_id = :p and status = 'draft' and data->>'machine_model_id' is not null"), {"p": product_id}).all()
+                 "where product_id = :p and status = 'draft' and data->>'machine_model_id' is not null "
+                 "union all "
+                 "select cast(x as bigint) as m, c.id from ebay_listing_copies c, "
+                 "jsonb_array_elements_text(case when jsonb_typeof(c.data->'machine_model_ids') = 'array' then c.data->'machine_model_ids' else cast('[]' as jsonb) end) x "
+                 "where c.product_id = :p and c.status = 'draft'"), {"p": product_id}).all()
     except Exception:
         db.rollback()
         return {}
     return {int(r.m): int(r.id) for r in rows}
+
+
+def _ebay_group_keys(db: Session, category_id: str, machines: list[dict]) -> dict[int, tuple[str, str, bool]]:
+    """{model_id: (eBay make, eBay model, exact)} for the machines eBay's lists can place. exact is False for a machine whose name
+    eBay does not list but that starts with one eBay does (GSX 600 Limited -> GSX 600, Summit 800 X 144 -> Summit 800): it is a trim or
+    a track length of that model. A machine eBay cannot place at all is left out of the answer."""
+    from app import ebay_vocab as ev
+    from app.ebay_newdraft import _ebay_names
+    out: dict[int, tuple[str, str, bool]] = {}
+    try:
+        have = ev.properties(category_id)
+        make_name = next((p for p in have if p.lower() == "make"), "Make")
+        model_name = next((p for p in have if p.lower() == "model"), "Model")
+        makes = ev.values(category_id, make_name, {})
+    except Exception:
+        return out
+    models_by_make: dict[str, list[str]] = {}
+    for m in machines:
+        try:
+            cands = _ebay_names(db, m["model_id"], m["make"], m["model"])
+            emake = ev._pick(makes, [mk for mk, _ in cands])
+            if not emake:
+                continue
+            if emake not in models_by_make:
+                models_by_make[emake] = ev.values(category_id, model_name, {make_name: emake})
+            models = models_by_make[emake]
+            exact = ev._pick(models, [mo for mk, mo in cands if ev.nk(mk) == ev.nk(emake)] + [m["model"]])
+            if exact:
+                out[m["model_id"]] = (emake, exact, True)
+                continue
+            mine = ev.nk(m["model"])
+            best = ""
+            for x in models:
+                nx = ev.nk(x)
+                if len(nx) < 3 or len(mine) <= len(nx) or not mine.startswith(nx):
+                    continue
+                if nx[-1].isdigit() and mine[len(nx)].isdigit():   # GSX 6000 is not a GSX 600
+                    continue
+                if len(nx) > len(ev.nk(best)):
+                    best = x
+            if best:
+                out[m["model_id"]] = (emake, best, False)
+        except Exception:
+            db.rollback()
+            continue
+    return out
 
 
 class PlanIn(BaseModel):
@@ -289,6 +343,7 @@ class CreateIn(BaseModel):
     base: str = ""
     show_mpn: bool = False
     model_ids: list[int] = Field(min_length=1, max_length=MAX_PER_CALL)
+    selected: Optional[list[int]] = Field(default=None, max_length=2000)   # every machine chosen in all the calls, so trims fold into the same draft whichever call they are in
     batch_id: Optional[str] = None
 
 
@@ -328,26 +383,59 @@ def create(body: CreateIn, db: Session = Depends(get_db), user: AuthUser = Depen
     from app.ebay_vocab import convert_with_ebay
 
     created, skipped, failed = [], [], []
-    for m in machines:
-        if m["model_id"] not in want:
-            continue
-        name = f"{m['make']} {m['model']}"
-        if m["model_id"] in drafted:
-            skipped.append({"model": name, "reason": "already has a draft", "copy_id": drafted[m["model_id"]]})
+    # Machines eBay does not list by name (a trim like "GSX 600 Limited", a track length like "Summit 800 X 151") are folded into the draft
+    # of the eBay model they start with: the compat rows only use what eBay lists, and the machines are named in the description.
+    chosen = [m for m in machines if m["model_id"] in (set(body.selected or []) | want)]
+    keys = _ebay_group_keys(db, str(category_id or ""), chosen) if category_id else {}
+    groups: dict[tuple, list[dict]] = {}
+    for m in chosen:
+        k = keys.get(m["model_id"])
+        groups.setdefault(("e", k[0].lower(), k[1].lower()) if k else ("m", m["model_id"]), []).append(m)
+    for gk, members in groups.items():
+        anchor = min(x["model_id"] for x in members)
+        if anchor not in want:
+            continue                         # another call makes this draft
+        k = keys.get(members[0]["model_id"])
+        exact = [x for x in members if keys.get(x["model_id"], (0, 0, False))[2]]
+        primary = exact[0] if exact else None
+        others = [x for x in members if x is not primary]
+        make = primary["make"] if primary else (k[0] if k else members[0]["make"])
+        model = primary["model"] if primary else (k[1] if k else members[0]["model"])
+        years = sorted({y for x in members for y in x["years"]})
+        name = f"{make} {model}" + (f" (+{len(others)} more)" if others and primary else f" ({len(members)} machines)" if len(members) > 1 else "")
+        hit = [drafted[x["model_id"]] for x in members if x["model_id"] in drafted]
+        if hit:
+            skipped.append({"model": name, "reason": "already has a draft", "copy_id": hit[0]})
             continue
         try:
-            title, tnotes = build_title(m["make"], m["model"], m["years"], base, remove)
-            line = f"{years_line(m['years'])} {m['make']} {m['model']}"
+            title, tnotes = build_title(make, model, years, base, remove)
+            if len(members) > 1:
+                ordered = ([primary] if primary else []) + sorted(others, key=lambda x: str(x["model"]).lower())
+                line = ", ".join(f"{years_line(x['years'])} {x['make']} {x['model']}" for x in ordered)
+            else:
+                line = f"{years_line(members[0]['years'])} {members[0]['make']} {members[0]['model']}"
             desc, found = swap_fit_line(description, line)
             notes = list(tnotes)
+            if len(members) > 1:
+                extra = [f"{x['make']} {x['model']}" for x in others]
+                notes.append(f"Also covers {', '.join(extra)}: eBay's list has no entry for {'it' if len(extra) == 1 else 'them'}, so " +
+                             f"{'it is' if len(extra) == 1 else 'they are'} counted under {make} {model} and named in the description.")
             if not description:
                 desc = f"<p>{title}</p><div><b>Fits:</b> {line}</div>"
             elif not found:
                 desc = add_fit_line(description, line)
                 notes.append("The description had no Fits line, so one was added.")
+            # compat: a folded machine's rows are sent as the eBay model they were folded into
+            use_rows = []
+            for x in members:
+                if x is primary or keys.get(x["model_id"], (0, 0, False))[2] or not k:
+                    use_rows += list(x["rows"])
+                else:
+                    pid_ = primary["model_id"] if primary else x["model_id"]
+                    use_rows += [type("R", (), {**dict(r._mapping), "model_id": pid_, "make": k[0], "model": k[1]})() for r in x["rows"]]
             compat, cnotes = [], []
             try:
-                compat, cnotes = convert_with_ebay(db, body.product_id, category_id, rows=m["rows"])
+                compat, cnotes = convert_with_ebay(db, body.product_id, category_id, rows=use_rows)
             except Exception as e:
                 db.rollback()
                 cnotes = [f"eBay's vehicle list could not be read: {getattr(e, 'detail', None) or getattr(e, 'message', None) or e}"]
@@ -361,8 +449,9 @@ def create(body: CreateIn, db: Session = Depends(get_db), user: AuthUser = Depen
                 "brand": brand, "mpn": mpn, "show_mpn": bool(body.show_mpn), "dropship": dropship,
                 "product_category_id": j.get("category_id"), "model_item_id": mold_item,
                 "best_offer_accept": "", "best_offer_decline": "",
-                "batch_id": batch_id, "batch_reviewed": False, "machine_model_id": m["model_id"],
-                "machine": {"make": m["make"], "model": m["model"], "years": m["years"]},
+                "batch_id": batch_id, "batch_reviewed": False, "machine_model_id": anchor,
+                "machine_model_ids": [x["model_id"] for x in members],
+                "machine": {"make": make, "model": model, "years": years},
             }
             new_id = db.execute(
                 text("insert into ebay_listing_copies (store, source_item_id, product_id, status, data, created_by) "

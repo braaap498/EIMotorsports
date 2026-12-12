@@ -253,7 +253,7 @@ function BuildProduct({
           method: "POST",
           body: {
             product_id: plan.id, store: mold.store, mold: { item_id: mold.item_id ?? null, copy_id: mold.copy_id ?? null },
-            mode, base, show_mpn: showMpn, model_ids: ids.slice(i, i + CHUNK), batch_id: bid.current,
+            mode, base, show_mpn: showMpn, model_ids: ids.slice(i, i + CHUNK), selected: ids, batch_id: bid.current,
           },
         });
         bid.current = r.batch_id;
@@ -359,7 +359,7 @@ function BuildProduct({
       )}
 
       <div className="flex gap-2">
-        {!finished && <button type="button" className={btnCls} disabled={!canMake} onClick={() => void make()}>{working ? "Making…" : `Make ${ids.length} draft${ids.length === 1 ? "" : "s"}`}</button>}
+        {!finished && <button type="button" className={btnCls} disabled={!canMake} onClick={() => void make()}>{working ? "Making…" : `Make drafts for ${ids.length} machine${ids.length === 1 ? "" : "s"}`}</button>}
         <button type="button" className={finished ? btnCls : btn2Cls} disabled={working} onClick={onNext}>
           {index + 1 < total ? (finished ? "Next product" : "Skip this product") : finished ? "Review the drafts" : "Skip and finish"}
         </button>
