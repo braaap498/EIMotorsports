@@ -60,6 +60,7 @@ function RatesPanel() {
   const [st, setSt] = useState<RateStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
     try { setSt(await api<RateStatus>("/ebay-batch/ship-rates")); } catch { setSt(null); }
@@ -98,10 +99,12 @@ function RatesPanel() {
       <p>
         USPS rates: {st === null ? "could not be read" : st.loaded ? `${st.label} (loaded ${st.loaded_at})` : "none loaded yet. Load USPS's price list (Notice 123, the PDF from pe.usps.com) before making drafts."}
       </p>
-      <label className="flex items-center gap-2">
-        <span>{st?.loaded ? "Load a newer price list:" : "Load the price list:"}</span>
-        <input type="file" accept=".pdf,.txt" disabled={busy} onChange={(e) => { void upload(e.target.files?.[0]); e.target.value = ""; }} />
-      </label>
+      <div className="flex items-center gap-2">
+        <button type="button" className={btnCls} disabled={busy} onClick={() => fileRef.current?.click()}>
+          {busy ? "Reading…" : st?.loaded ? "Load a newer USPS price list (PDF)" : "Load the USPS price list (PDF)"}
+        </button>
+        <input ref={fileRef} type="file" accept=".pdf,.txt" className="hidden" onChange={(e) => { void upload(e.target.files?.[0]); e.target.value = ""; }} />
+      </div>
       {busy && <p>Reading the price list…</p>}
       {msg && <p className={msg.ok ? "text-green-700" : "text-red-600"}>{msg.text}</p>}
       <p>USPS changes these twice a year and adds temporary holiday prices, so load the new list when that happens.</p>
