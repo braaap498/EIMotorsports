@@ -301,7 +301,7 @@ function BuildProduct({
             <input className={inputCls} value={base} onChange={(e) => setBase(e.target.value)} disabled={working || finished}
               placeholder="Recoil Rewind Starter Pull Start Full Assembly | Recoil Rewind Starter Pull Start Assembly | ... Assy" />
             <p className="text-xs text-gray-500">
-              Each title becomes: your words, Fits, make, model, years. Separate alternatives with | (longest first): the years are kept and a shorter
+              Each title becomes: your words, a | bar, make, model, years. Separate alternatives with | (longest first): the years are kept and a shorter
               wording is used when it won't fit 80 characters. To control the order yourself use {"{make} {model} {compact} {years}"} (compact is the model without spaces, ZR580).
             </p>
           </div>
