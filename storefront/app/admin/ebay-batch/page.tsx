@@ -31,8 +31,17 @@ type BatchRow = { batch_id: string; drafts: number; reviewed: number; listed: nu
 
 const CHUNK = 25;
 
-type Ship = { on: boolean; priority: string; priorityExtra: string; express: string; expressExtra: string };
-const DEFAULT_SHIP: Ship = { on: true, priority: "14.99", priorityExtra: "14.99", express: "79.99", expressExtra: "79.99" };
+// How the shipping prices are worked out, for the whole batch. The prices themselves are worked out PER PRODUCT (from its weight and box size).
+type Ship = { on: boolean; zone: string; margin: string };
+const DEFAULT_SHIP: Ship = { on: true, zone: "8", margin: "1.00" };
+type ShipPrices = { priority: string; priorityExtra: string; express: string; expressExtra: string };
+type Quote = {
+  ok: boolean; reason?: string; weight_oz?: number; dims?: number[]; billable_lb?: number; billed_by?: string; zone?: number;
+  ground?: number; priority_cost?: number; express_cost?: number; item_price?: number | null; notes?: string[]; rates?: string;
+  prices?: { priority: string; priority_extra: string; express: string; express_extra: string };
+};
+type RateStatus = { loaded: boolean; label: string; loaded_at: string | null };
+const money = (n: number | null | undefined) => (n === null || n === undefined ? "" : `$${n.toFixed(2)}`);
 
 function yearsText(ys: number[]): string {
   const s = [...new Set(ys)].sort((a, b) => a - b);
@@ -45,6 +54,59 @@ function yearsText(ys: number[]): string {
     i = j + 1;
   }
   return out.join(", ");
+}
+
+function RatesPanel() {
+  const [st, setSt] = useState<RateStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const load = useCallback(async () => {
+    try { setSt(await api<RateStatus>("/ebay-batch/ship-rates")); } catch { setSt(null); }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+
+  async function upload(f: File | undefined) {
+    if (!f) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      let body: { pdf_b64?: string; text?: string };
+      if (/\.pdf$/i.test(f.name)) {
+        const data = await new Promise<string>((res, rej) => {
+          const r = new FileReader();
+          r.onload = () => res(String(r.result).split(",")[1] ?? "");
+          r.onerror = () => rej(new Error("The file could not be read."));
+          r.readAsDataURL(f);
+        });
+        body = { pdf_b64: data };
+      } else {
+        body = { text: await f.text() };
+      }
+      const r = await api<RateStatus & { prices: number }>("/ebay-batch/ship-rates/import", { method: "POST", body });
+      setSt(r);
+      setMsg({ ok: true, text: `Loaded ${r.prices} prices.` });
+    } catch (e) {
+      setMsg({ ok: false, text: errMsg(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-1 rounded border border-gray-200 bg-gray-50 p-3 text-xs text-gray-600">
+      <p>
+        USPS rates: {st === null ? "could not be read" : st.loaded ? `${st.label} (loaded ${st.loaded_at})` : "none loaded yet. Load USPS's price list (Notice 123, the PDF from pe.usps.com) before making drafts."}
+      </p>
+      <label className="flex items-center gap-2">
+        <span>{st?.loaded ? "Load a newer price list:" : "Load the price list:"}</span>
+        <input type="file" accept=".pdf,.txt" disabled={busy} onChange={(e) => { void upload(e.target.files?.[0]); e.target.value = ""; }} />
+      </label>
+      {busy && <p>Reading the price list…</p>}
+      {msg && <p className={msg.ok ? "text-green-700" : "text-red-600"}>{msg.text}</p>}
+      <p>USPS changes these twice a year and adds temporary holiday prices, so load the new list when that happens.</p>
+    </div>
+  );
 }
 
 /* ------------------------------------------------------------ 1. choose */
@@ -207,22 +269,29 @@ function Choose({ onStart, batches, onDeleteBatch }: { onStart: (plans: Plan[], 
         <h2 className="text-sm font-semibold">4. Shipping prices</h2>
         <label className="flex items-start gap-2 text-sm">
           <input type="checkbox" className="mt-1" checked={ship.on} onChange={(e) => setShip({ ...ship, on: e.target.checked })} />
-          <span>Set the shipping prices on every draft. The first shipping service on the model listing is made free. Without this, the model listing's prices are copied as they are.</span>
+          <span>
+            Set the shipping prices on every draft. The first shipping service on the model listing is made free. Priority and Express are worked out
+            for each product from its own weight and box size, and shown on that product's page where you can change them. Without this, the model
+            listing's prices are copied as they are.
+          </span>
         </label>
         {ship.on && (
-          <div className="grid max-w-xl grid-cols-[8rem_1fr_1fr] items-center gap-2 text-sm">
-            <span />
-            <span className="text-xs text-gray-500">Price</span>
-            <span className="text-xs text-gray-500">Each extra item</span>
-            <span>Priority Mail</span>
-            <input className={inputCls} inputMode="decimal" value={ship.priority} onChange={(e) => setShip({ ...ship, priority: e.target.value })} />
-            <input className={inputCls} inputMode="decimal" value={ship.priorityExtra} onChange={(e) => setShip({ ...ship, priorityExtra: e.target.value })} />
-            <span>Express</span>
-            <input className={inputCls} inputMode="decimal" value={ship.express} onChange={(e) => setShip({ ...ship, express: e.target.value })} />
-            <input className={inputCls} inputMode="decimal" value={ship.expressExtra} onChange={(e) => setShip({ ...ship, expressExtra: e.target.value })} />
+          <div className="grid max-w-xl grid-cols-[14rem_1fr] items-center gap-2 text-sm">
+            <span>Price for destinations in zone</span>
+            <select className={inputCls} value={ship.zone} onChange={(e) => setShip({ ...ship, zone: e.target.value })}>
+              {[2, 3, 4, 5, 6, 7, 8, 9].map((z) => <option key={z} value={z}>{z}{z === 4 ? " (mid-range)" : z === 8 ? " (coast to coast, recommended)" : z === 9 ? " (Alaska, Hawaii, territories)" : ""}</option>)}
+            </select>
+            <span>Margin added to each upgrade ($)</span>
+            <input className={inputCls} inputMode="decimal" value={ship.margin} onChange={(e) => setShip({ ...ship, margin: e.target.value })} />
           </div>
         )}
-        {ship.on && <p className="text-xs text-gray-500">Leave a price blank to not offer that service. Services on the model listing other than Priority and Express are left as they are.</p>}
+        {ship.on && (
+          <p className="text-xs text-gray-500">
+            Upgrade price = what the faster service costs minus what Ground Advantage costs to that zone, plus the margin, rounded up to .99.
+            Pricing for zone 8 means you do not lose money when the far warehouse ships.
+          </p>
+        )}
+        {ship.on && <RatesPanel />}
       </section>
 
       <button type="button" className={btnCls} disabled={busy || picked.size === 0 || !mold} onClick={() => void start()}>
@@ -251,6 +320,24 @@ function BuildProduct({
   const [res, setRes] = useState<{ created: Created[]; skipped: CreateResp["skipped"]; failed: CreateResp["failed"]; warnings: string[] } | null>(null);
   const [error, setError] = useState("");
   const bid = useRef<string | null>(batchId);
+  const [quote, setQuote] = useState<Quote | null>(null);
+  const [sp, setSp] = useState<ShipPrices>({ priority: "", priorityExtra: "", express: "", expressExtra: "" });
+  const [useMold, setUseMold] = useState(false);
+
+  // this product's own shipping numbers, from its weight and box size
+  useEffect(() => {
+    if (!ship.on) return;
+    let live = true;
+    const margin = Number(ship.margin.replace(",", "."));
+    api<Quote>("/ebay-batch/ship-quote", { method: "POST", body: { product_id: plan.id, zone: Number(ship.zone) || 8, margin: Number.isFinite(margin) && margin >= 0 ? margin : 1 } })
+      .then((q) => {
+        if (!live) return;
+        setQuote(q);
+        if (q.ok && q.prices) setSp({ priority: q.prices.priority, priorityExtra: q.prices.priority_extra, express: q.prices.express, expressExtra: q.prices.express_extra });
+      })
+      .catch((e) => { if (live) setQuote({ ok: false, reason: errMsg(e) }); });
+    return () => { live = false; };
+  }, [plan.id, ship.on, ship.zone, ship.margin]);
 
   const ids = useMemo(() => [...sel].sort((a, b) => a - b), [sel]);
 
@@ -280,7 +367,7 @@ function BuildProduct({
           body: {
             product_id: plan.id, store: mold.store, mold: { item_id: mold.item_id ?? null, copy_id: mold.copy_id ?? null },
             mode, base, show_mpn: showMpn, model_ids: ids.slice(i, i + CHUNK), selected: ids, batch_id: bid.current,
-            ship_prices: ship.on ? { priority: ship.priority, priority_extra: ship.priorityExtra, express: ship.express, express_extra: ship.expressExtra } : null,
+            ship_prices: ship.on && !useMold ? { priority: sp.priority, priority_extra: sp.priorityExtra, express: sp.express, express_extra: sp.expressExtra } : null,
           },
         });
         bid.current = r.batch_id;
@@ -306,7 +393,9 @@ function BuildProduct({
   }
 
   const finished = res !== null && !working;
-  const canMake = !working && !finished && ids.length > 0 && (mode === "product" || base.trim().length > 0);
+  // with shipping on, the product needs its own prices: worked out from its size, typed by hand, or the model listing's kept as they are
+  const shipReady = !ship.on || useMold || (quote !== null && (quote.ok || sp.priority.trim() !== "" || sp.express.trim() !== ""));
+  const canMake = !working && !finished && ids.length > 0 && (mode === "product" || base.trim().length > 0) && shipReady;
 
   return (
     <div className="space-y-5">
@@ -367,6 +456,46 @@ function BuildProduct({
           ))}
         </ul>
       </section>
+
+      {ship.on && (
+        <section className="space-y-2">
+          <h3 className="text-sm font-semibold">Shipping for this product</h3>
+          {quote === null && <p className="text-sm text-gray-500">Working out the shipping…</p>}
+          {quote && quote.ok && (
+            <p className="text-xs text-gray-600">
+              Box {quote.dims?.map((d) => d.toFixed(1)).join(" × ")} in, {quote.weight_oz?.toFixed(1)} oz, billed as {quote.billable_lb} lb ({quote.billed_by}).
+              To zone {quote.zone} it costs you about {money(quote.ground)} by Ground Advantage, {money(quote.priority_cost)} by Priority and {money(quote.express_cost)} by Express
+              ({quote.rates}). Free shipping means the item price needs to carry about {money(quote.ground)}
+              {quote.item_price !== null && quote.item_price !== undefined ? ` (the product's price is ${money(quote.item_price)})` : ""}; the price is not changed here.
+              {(quote.notes ?? []).map((n) => ` ${n}`).join("")}
+            </p>
+          )}
+          {quote && !quote.ok && (
+            <div className="space-y-2">
+              <Notice kind="error">{quote.reason}</Notice>
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={useMold} disabled={working || finished} onChange={(e) => setUseMold(e.target.checked)} />
+                Copy the model listing's shipping prices as they are for this product instead
+              </label>
+              {!useMold && <p className="text-xs text-gray-500">Or type the prices below (at least one).</p>}
+            </div>
+          )}
+          {quote && !useMold && (
+            <div className="grid max-w-xl grid-cols-[8rem_1fr_1fr] items-center gap-2 text-sm">
+              <span />
+              <span className="text-xs text-gray-500">Price</span>
+              <span className="text-xs text-gray-500">Each extra item</span>
+              <span>Priority Mail</span>
+              <input className={inputCls} inputMode="decimal" value={sp.priority} disabled={working || finished} onChange={(e) => setSp({ ...sp, priority: e.target.value })} />
+              <input className={inputCls} inputMode="decimal" value={sp.priorityExtra} disabled={working || finished} onChange={(e) => setSp({ ...sp, priorityExtra: e.target.value })} />
+              <span>Express</span>
+              <input className={inputCls} inputMode="decimal" value={sp.express} disabled={working || finished} onChange={(e) => setSp({ ...sp, express: e.target.value })} />
+              <input className={inputCls} inputMode="decimal" value={sp.expressExtra} disabled={working || finished} onChange={(e) => setSp({ ...sp, expressExtra: e.target.value })} />
+            </div>
+          )}
+          {quote && !useMold && <p className="text-xs text-gray-500">The first service stays free. Leave a price blank to not offer that service.</p>}
+        </section>
+      )}
 
       {error && <Notice kind="error">{error}</Notice>}
       {working && <Notice>Making drafts… {done ?? 0} of {ids.length} so far. Keep this page open.</Notice>}

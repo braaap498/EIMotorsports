@@ -12,6 +12,8 @@ list step in ebay_copy.py are the only way a draft goes live. Nothing is sent to
   GET  /molds?q=               existing listings (active, ended, ...) and drafts that can be the mold
   POST /plan                   {product_ids}  each product's machines and years, which look already listed or drafted
   POST /titles                 {product_id, mode, base, show_mpn, model_ids?}  sample titles, nothing saved
+  POST /ship-quote             {product_id, zone?, margin?}  Priority and Express prices worked out from the product's weight and box size
+  GET  /ship-rates, POST /ship-rates/import   the loaded USPS price list, and loading a new one (app/ship_rates.py)
   POST /create                 {product_id, store, mold, mode, base, show_mpn, model_ids, selected?, ship_prices?, batch_id?}  save up to 25 drafts (machines folded into one draft count once)
   GET  /batches                recent batches
   GET  /batch/{batch_id}       the drafts of a batch, for the review screen
@@ -393,6 +395,43 @@ def _apply_ship(settings: dict, ship: ShipIn) -> tuple[dict, list[str]]:
     out["shipping"] = sh
     out["inline_terms"] = True                         # prices changed here go on the listing itself, not a business policy
     return out, []
+
+
+class ShipQuoteIn(BaseModel):
+    product_id: int
+    zone: int = Field(8, ge=1, le=9)
+    margin: float = Field(1.0, ge=0, le=100)
+
+
+@router.post("/ship-quote")
+def ship_quote(body: ShipQuoteIn, db: Session = Depends(get_db)):
+    """The Priority and Express prices for ONE product, worked out from its own weight and box size (see app/ship_rates.py)."""
+    from app import ship_rates
+    return ship_rates.quote(db, body.product_id, body.zone, body.margin)
+
+
+@router.get("/ship-rates")
+def ship_rates_status(db: Session = Depends(get_db)):
+    from app import ship_rates
+    return ship_rates.status(db)
+
+
+class RatesIn(BaseModel):
+    pdf_b64: Optional[str] = Field(None, max_length=40_000_000)
+    text: Optional[str] = Field(None, max_length=4_000_000)
+
+
+@router.post("/ship-rates/import")
+def ship_rates_import(body: RatesIn, db: Session = Depends(get_db)):
+    """Load USPS's price list (Notice 123) as a PDF or as pasted text. Nothing changes unless all three services come out complete."""
+    from app import ship_rates
+    if not body.pdf_b64 and not (body.text or "").strip():
+        raise HTTPException(422, "Send the Notice 123 PDF (or its text).")
+    try:
+        r = ship_rates.load_notice(db, body.pdf_b64, body.text)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    return {**r, **ship_rates.status(db)}
 
 
 class CreateIn(BaseModel):
