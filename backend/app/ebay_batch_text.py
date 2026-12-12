@@ -2,9 +2,9 @@
 Title and description text for the batch eBay drafts (see ebay_batch.py). No database and no app imports, so it can be tested alone.
 
 Title: one title per machine (make + model) of a product, built from a "base" the person types for that product, or from the
-product's own title. The base is wrapped as   {make} {model} {base} {years}   unless it holds one of the tokens
+product's own title. The base is wrapped as   {base} Fits {make} {model} {years}   unless it holds one of the tokens
 {make} {model} {compact} {years}, in which case it is used as the whole title. It is always cut to eBay's 80 characters:
-the years go from a list to a range to nothing before any word of the base is. No compact model ("ZR580" for "ZR 580") is
+the years go from a list to a range to nothing before any word of the base is, and "Fits" and the machine are never cut. No compact model ("ZR580" for "ZR 580") is
 added to the end on its own, so every title ends the same way; it is only used where a base holds the {compact} token.
 
 Description: the product's description with the machine line ("Fits:" or "Fitment:") replaced by this machine's line.
@@ -68,7 +68,7 @@ def build_title(make: str, model: str, years, base: str, remove=(), limit: int =
     for yv in year_variants(years):
         for alt in alts:
             templated = any(t in alt for t in TOKENS)
-            tmpl = alt if templated else "{make} {model} " + alt + " {years}"
+            tmpl = alt if templated else alt + " Fits {make} {model} {years}"
             for comp in ([compact, ""] if compact else [""]):
                 t = _render(tmpl, make, model, comp, yv)
                 if 0 < len(t) <= limit:
@@ -79,10 +79,10 @@ def build_title(make: str, model: str, years, base: str, remove=(), limit: int =
         words = alts[-1].split()
         while len(words) > 1:
             words.pop()
-            t = _render("{make} {model} " + " ".join(words) + " {years}", make, model, "", ranged)
+            t = _render(" ".join(words) + " Fits {make} {model} {years}", make, model, "", ranged)
             if len(t) <= limit:
                 return t, ["The part words were shortened to fit 80 characters."]
-    t = _render(alts[-1] if any(x in alts[-1] for x in TOKENS) else "{make} {model} " + alts[-1], make, model, "", "")
+    t = _render(alts[-1] if any(x in alts[-1] for x in TOKENS) else alts[-1] + " Fits {make} {model}", make, model, "", "")
     cut = t[:limit]
     cut = (cut.rsplit(" ", 1)[0] if " " in cut[limit // 2:] else cut).rstrip(" -,/")
     return cut, ["The title was cut to 80 characters."]
