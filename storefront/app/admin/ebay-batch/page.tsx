@@ -517,7 +517,7 @@ function BuildProduct({
         </div>
       )}
 
-      <div className="flex gap-2">
+      <div className="sticky bottom-0 z-10 flex flex-wrap gap-2 border-t border-gray-200 bg-white py-3">
         {!finished && <button type="button" className={btnCls} disabled={!canMake} onClick={() => void make()}>{working ? "Making…" : `Make drafts for ${ids.length} machine${ids.length === 1 ? "" : "s"}`}</button>}
         <button type="button" className={finished ? btnCls : btn2Cls} disabled={working} onClick={onNext}>
           {index + 1 < total ? (finished ? "Next product" : "Skip this product") : finished ? "Review the drafts" : "Skip and finish"}
