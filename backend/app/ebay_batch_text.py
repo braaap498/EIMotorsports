@@ -4,7 +4,7 @@ Title and description text for the batch eBay drafts (see ebay_batch.py). No dat
 Title: one title per machine (make + model) of a product, built from a "base" the person types for that product, or from the
 product's own title. The base is wrapped as   {base} | {make} {model} {years}   unless it holds one of the tokens
 {make} {model} {compact} {years}, in which case it is used as the whole title. It is always cut to eBay's 80 characters:
-the years go from a list to a range, then trim words are abbreviated (Limited to Ltd, Sport to Spt; the description keeps them in full), then the words of the base are shortened from the end; the bar always stays; the years are only dropped when even one word and the range do not fit. the machine is never cut. No compact model ("ZR580" for "ZR 580") is
+the years are always shown as ranges (a year left out of the middle breaks the range), then trim words are abbreviated (Limited to Ltd, Sport to Spt; the description keeps them in full), then the words of the base are shortened from the end; the bar always stays; the years are only dropped when even one word and the range do not fit. the machine is never cut. No compact model ("ZR580" for "ZR 580") is
 added to the end on its own, so every title ends the same way; it is only used where a base holds the {compact} token.
 
 Description: the product's description with the machine line ("Fits:" or "Fitment:") replaced by this machine's line.
@@ -31,13 +31,11 @@ def years_line(years) -> str:
 
 
 def year_variants(years) -> list[str]:
-    """Longest first: every year (up to four), then ranges, then nothing."""
+    """Years as ranges (2005-2007); a year missing from the middle stays out of the range (2005-2006 2008). Then nothing."""
     ys = sorted({int(y) for y in years})
     out: list[str] = []
-    if 0 < len(ys) <= 4:
-        out.append(" ".join(str(y) for y in ys))
     ranged = " ".join(str(a) if a == b else f"{a}-{b}" for a, b in year_runs(ys))
-    if ranged and ranged not in out:
+    if ranged:
         out.append(ranged)
     out.append("")
     return out
@@ -87,7 +85,7 @@ def build_title(make: str, model: str, years, base: str, remove=(), limit: int =
 
     The base may hold alternatives split by | (longest wording first, e.g. "... Full Assembly | ... Assembly | ... Assy"). The years are
     kept in preference to the longest wording: each alternative is tried with the years before any is tried without them. The bar
-    stays in the title; what gives instead is, in order: the list of years becomes a range, words such as Limited and Sport are
+    stays in the title; what gives instead is, in order: words such as Limited and Sport are
     abbreviated (Ltd, Spt), and only then are the words of the base shortened from the end."""
     make, model = " ".join(str(make).split()), " ".join(str(model).split())
     alts = [" ".join(_drop_text(x, list(remove)).split()) for x in (base or "").split("|")]
@@ -99,7 +97,7 @@ def build_title(make: str, model: str, years, base: str, remove=(), limit: int =
     def compact_of(m: str) -> str:
         return m.replace(" ", "") if " " in m and m.replace(" ", "").lower() != m.lower() else ""
 
-    # 1. the years are never dropped to keep a longer wording: every year, then a range, each tried with the model in full and then with
+    # 1. the years are never dropped to keep a longer wording: the years as ranges, each tried with the model in full and then with
     #    its trim words abbreviated, for each wording (longest first).
     for alt in alts:
         templated = any(t in alt for t in TOKENS)
