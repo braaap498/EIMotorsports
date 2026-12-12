@@ -12,7 +12,7 @@ list step in ebay_copy.py are the only way a draft goes live. Nothing is sent to
   GET  /molds?q=               existing listings (active, ended, ...) and drafts that can be the mold
   POST /plan                   {product_ids}  each product's machines and years, which look already listed or drafted
   POST /titles                 {product_id, mode, base, show_mpn, model_ids?}  sample titles, nothing saved
-  POST /create                 {product_id, store, mold, mode, base, show_mpn, model_ids, selected?, batch_id?}  save up to 25 drafts (machines folded into one draft count once)
+  POST /create                 {product_id, store, mold, mode, base, show_mpn, model_ids, selected?, ship_prices?, batch_id?}  save up to 25 drafts (machines folded into one draft count once)
   GET  /batches                recent batches
   GET  /batch/{batch_id}       the drafts of a batch, for the review screen
   POST /batch/{batch_id}/reviewed  {copy_ids, reviewed}
@@ -27,6 +27,7 @@ description, and the compatibility table (only this machine's rows, all its year
 The manufacturer part number is left out of the draft (not as MPN, not as an item specific, not in a title made from the product
 title) unless show_mpn is true.
 """
+import copy
 import json
 import logging
 import re
@@ -335,6 +336,48 @@ def _load_mold(db: Session, store: str, mold: MoldIn) -> tuple[str, dict, str]:
 # --------------------------------------------------------------------------
 # making the drafts
 # --------------------------------------------------------------------------
+class ShipIn(BaseModel):
+    """Shipping prices for every draft of the batch. The first shipping service is always made free. A price left blank means the service
+    is not offered on the drafts."""
+    priority: str = ""
+    priority_extra: str = ""
+    express: str = ""
+    express_extra: str = ""
+
+
+def _apply_ship(settings: dict, ship: ShipIn) -> tuple[dict, list[str]]:
+    """A copy of the mold's settings with the first shipping service free and the Priority and Express prices set (or removed)."""
+    out = copy.deepcopy(settings)
+    sh = out.get("shipping") or {}
+    services = [dict(o) for o in (sh.get("services") or [])]
+    if not services:
+        return settings, ["The mold has no shipping services, so the shipping prices could not be set. Pick a mold with shipping services."]
+    first = services[0]
+    first["free"], first["cost"], first["additional"] = True, "0.00", ""
+    kept = [first]
+    for o in services[1:]:
+        name = str(o.get("service") or "").lower()
+        if "express" in name:
+            cost, extra = ship.express, ship.express_extra
+        elif "priority" in name:
+            cost, extra = ship.priority, ship.priority_extra
+        else:
+            kept.append(o)
+            continue
+        if not str(cost or "").strip():
+            continue                                   # blank price: this service is not offered
+        o["free"] = False
+        o["cost"] = str(_money(str(cost)))
+        o["additional"] = str(_money(str(extra))) if str(extra or "").strip() else ""
+        kept.append(o)
+    for i, o in enumerate(kept, 1):
+        o["priority"] = str(i)
+    sh["services"] = kept
+    out["shipping"] = sh
+    out["inline_terms"] = True                         # prices changed here go on the listing itself, not a business policy
+    return out, []
+
+
 class CreateIn(BaseModel):
     product_id: int
     store: str
@@ -343,6 +386,7 @@ class CreateIn(BaseModel):
     base: str = ""
     show_mpn: bool = False
     model_ids: list[int] = Field(min_length=1, max_length=MAX_PER_CALL)
+    ship_prices: Optional[ShipIn] = None
     selected: Optional[list[int]] = Field(default=None, max_length=2000)   # every machine chosen in all the calls, so trims fold into the same draft whichever call they are in
     batch_id: Optional[str] = None
 
@@ -360,6 +404,9 @@ def create(body: CreateIn, db: Session = Depends(get_db), user: AuthUser = Depen
     if not photos:
         raise HTTPException(409, "The product has no photos yet. eBay needs at least one.")
     store, settings, mold_item = _load_mold(db, body.store, body.mold)
+    ship_warn: list[str] = []
+    if body.ship_prices:
+        settings, ship_warn = _apply_ship(settings, body.ship_prices)
 
     brand = _brand_for(db, body.product_id)
     _remember_brand(db, body.product_id, brand)
@@ -467,7 +514,7 @@ def create(body: CreateIn, db: Session = Depends(get_db), user: AuthUser = Depen
             log.exception("batch draft failed for product %s, %s", body.product_id, name)
             msg = str(e.__cause__ or e)[:200]
             failed.append({"model": name, "error": msg + (f" {NO_TABLE}" if "ebay_listing_copies" in msg else "")})
-    warnings = [] if price else ["The product has no price. Enter one on each draft."]
+    warnings = ship_warn + ([] if price else ["The product has no price. Enter one on each draft."])
     return {"batch_id": batch_id, "created": created, "skipped": skipped, "failed": failed, "warnings": warnings}
 
 

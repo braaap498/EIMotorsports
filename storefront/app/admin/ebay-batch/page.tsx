@@ -31,6 +31,9 @@ type BatchRow = { batch_id: string; drafts: number; reviewed: number; listed: nu
 
 const CHUNK = 25;
 
+type Ship = { on: boolean; priority: string; priorityExtra: string; express: string; expressExtra: string };
+const DEFAULT_SHIP: Ship = { on: true, priority: "14.99", priorityExtra: "14.99", express: "79.99", expressExtra: "79.99" };
+
 function yearsText(ys: number[]): string {
   const s = [...new Set(ys)].sort((a, b) => a - b);
   const out: string[] = [];
@@ -46,7 +49,7 @@ function yearsText(ys: number[]): string {
 
 /* ------------------------------------------------------------ 1. choose */
 
-function Choose({ onStart, batches, onDeleteBatch }: { onStart: (plans: Plan[], mold: Mold, showMpn: boolean) => void; batches: BatchRow[]; onDeleteBatch: (b: BatchRow) => void | Promise<void> }) {
+function Choose({ onStart, batches, onDeleteBatch }: { onStart: (plans: Plan[], mold: Mold, showMpn: boolean, ship: Ship) => void; batches: BatchRow[]; onDeleteBatch: (b: BatchRow) => void | Promise<void> }) {
   const [q, setQ] = useState("");
   const [found, setFound] = useState<Product[] | null>(null);
   const [picked, setPicked] = useState<Map<number, Product>>(new Map());
@@ -54,6 +57,7 @@ function Choose({ onStart, batches, onDeleteBatch }: { onStart: (plans: Plan[], 
   const [molds, setMolds] = useState<{ listings: MoldListing[]; drafts: MoldDraft[] } | null>(null);
   const [mold, setMold] = useState<Mold | null>(null);
   const [showMpn, setShowMpn] = useState(false);
+  const [ship, setShip] = useState<Ship>(DEFAULT_SHIP);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -92,7 +96,7 @@ function Choose({ onStart, batches, onDeleteBatch }: { onStart: (plans: Plan[], 
     setError("");
     try {
       const r = await api<{ products: Plan[] }>("/ebay-batch/plan", { method: "POST", body: { product_ids: [...picked.keys()] } });
-      onStart(r.products, mold, showMpn);
+      onStart(r.products, mold, showMpn, ship);
     } catch (e) {
       setError(errMsg(e));
       setBusy(false);
@@ -199,6 +203,28 @@ function Choose({ onStart, batches, onDeleteBatch }: { onStart: (plans: Plan[], 
         </label>
       </section>
 
+      <section className="space-y-2">
+        <h2 className="text-sm font-semibold">4. Shipping prices</h2>
+        <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" className="mt-1" checked={ship.on} onChange={(e) => setShip({ ...ship, on: e.target.checked })} />
+          <span>Set the shipping prices on every draft. The first shipping service on the model listing is made free. Without this, the model listing's prices are copied as they are.</span>
+        </label>
+        {ship.on && (
+          <div className="grid max-w-xl grid-cols-[8rem_1fr_1fr] items-center gap-2 text-sm">
+            <span />
+            <span className="text-xs text-gray-500">Price</span>
+            <span className="text-xs text-gray-500">Each extra item</span>
+            <span>Priority Mail</span>
+            <input className={inputCls} inputMode="decimal" value={ship.priority} onChange={(e) => setShip({ ...ship, priority: e.target.value })} />
+            <input className={inputCls} inputMode="decimal" value={ship.priorityExtra} onChange={(e) => setShip({ ...ship, priorityExtra: e.target.value })} />
+            <span>Express</span>
+            <input className={inputCls} inputMode="decimal" value={ship.express} onChange={(e) => setShip({ ...ship, express: e.target.value })} />
+            <input className={inputCls} inputMode="decimal" value={ship.expressExtra} onChange={(e) => setShip({ ...ship, expressExtra: e.target.value })} />
+          </div>
+        )}
+        {ship.on && <p className="text-xs text-gray-500">Leave a price blank to not offer that service. Services on the model listing other than Priority and Express are left as they are.</p>}
+      </section>
+
       <button type="button" className={btnCls} disabled={busy || picked.size === 0 || !mold} onClick={() => void start()}>
         {busy ? "Reading the machines…" : "Start with the first product"}
       </button>
@@ -209,9 +235,9 @@ function Choose({ onStart, batches, onDeleteBatch }: { onStart: (plans: Plan[], 
 /* ---------------------------------------------------- 2. one product */
 
 function BuildProduct({
-  plan, index, total, mold, showMpn, batchId, onBatch, onNext,
+  plan, index, total, mold, showMpn, ship, batchId, onBatch, onNext,
 }: {
-  plan: Plan; index: number; total: number; mold: Mold; showMpn: boolean; batchId: string | null;
+  plan: Plan; index: number; total: number; mold: Mold; showMpn: boolean; ship: Ship; batchId: string | null;
   onBatch: (id: string) => void; onNext: () => void;
 }) {
   const open = plan.machines.filter((m) => m.draft_id === null);
@@ -254,6 +280,7 @@ function BuildProduct({
           body: {
             product_id: plan.id, store: mold.store, mold: { item_id: mold.item_id ?? null, copy_id: mold.copy_id ?? null },
             mode, base, show_mpn: showMpn, model_ids: ids.slice(i, i + CHUNK), selected: ids, batch_id: bid.current,
+            ship_prices: ship.on ? { priority: ship.priority, priority_extra: ship.priorityExtra, express: ship.express, express_extra: ship.expressExtra } : null,
           },
         });
         bid.current = r.batch_id;
@@ -496,6 +523,7 @@ function Inner() {
   const [plans, setPlans] = useState<Plan[] | null>(null);
   const [mold, setMold] = useState<Mold | null>(null);
   const [showMpn, setShowMpn] = useState(false);
+  const [ship, setShip] = useState<Ship>(DEFAULT_SHIP);
   const [idx, setIdx] = useState(0);
   const [batchId, setBatchId] = useState<string | null>(null);
   const [batches, setBatches] = useState<BatchRow[]>([]);
@@ -525,11 +553,11 @@ function Inner() {
       );
     }
     return (
-      <BuildProduct key={plans[idx].id} plan={plans[idx]} index={idx} total={plans.length} mold={mold} showMpn={showMpn}
+      <BuildProduct key={plans[idx].id} plan={plans[idx]} index={idx} total={plans.length} mold={mold} showMpn={showMpn} ship={ship}
         batchId={batchId} onBatch={setBatchId} onNext={() => setIdx(idx + 1)} />
     );
   }
-  return <Choose batches={batches} onDeleteBatch={deleteBatch} onStart={(p, m, mpn) => { setPlans(p); setMold(m); setShowMpn(mpn); setIdx(0); }} />;
+  return <Choose batches={batches} onDeleteBatch={deleteBatch} onStart={(p, m, mpn, sh) => { setPlans(p); setMold(m); setShowMpn(mpn); setShip(sh); setIdx(0); }} />;
 }
 
 export default function EbayBatchPage() {
