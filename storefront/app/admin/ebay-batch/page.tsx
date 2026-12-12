@@ -95,19 +95,15 @@ function RatesPanel() {
   }
 
   return (
-    <div className="space-y-1 rounded border border-gray-200 bg-gray-50 p-3 text-xs text-gray-600">
-      <p>
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-600">
+      <span>
         USPS rates: {st === null ? "could not be read" : st.loaded ? `${st.label} (loaded ${st.loaded_at})` : "none loaded yet. Load USPS's price list (Notice 123, the PDF from pe.usps.com) before making drafts."}
-      </p>
-      <div className="flex items-center gap-2">
-        <button type="button" className={btnCls} disabled={busy} onClick={() => fileRef.current?.click()}>
-          {busy ? "Reading…" : st?.loaded ? "Load a newer USPS price list (PDF)" : "Load the USPS price list (PDF)"}
-        </button>
-        <input ref={fileRef} type="file" accept=".pdf,.txt" className="hidden" onChange={(e) => { void upload(e.target.files?.[0]); e.target.value = ""; }} />
-      </div>
-      {busy && <p>Reading the price list…</p>}
-      {msg && <p className={msg.ok ? "text-green-700" : "text-red-600"}>{msg.text}</p>}
-      <p>USPS changes these twice a year and adds temporary holiday prices, so load the new list when that happens.</p>
+      </span>
+      <button type="button" className={btn2Cls} disabled={busy} onClick={() => fileRef.current?.click()}>
+        {busy ? "Reading…" : st?.loaded ? "Load a newer price list (PDF)" : "Load the USPS price list (PDF)"}
+      </button>
+      <input ref={fileRef} type="file" accept=".pdf,.txt" className="hidden" onChange={(e) => { void upload(e.target.files?.[0]); e.target.value = ""; }} />
+      {msg && <span className={msg.ok ? "text-green-700" : "text-red-600"}>{msg.text}</span>}
     </div>
   );
 }
@@ -171,11 +167,11 @@ function Choose({ onStart, batches, onDeleteBatch }: { onStart: (plans: Plan[], 
   const totalMachines = [...picked.values()].reduce((n, p) => n + p.machines, 0);
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-3">
       {batches.length > 0 && (
         <section>
-          <h2 className="mb-2 text-sm font-semibold">Batches in progress</h2>
-          <ul className="divide-y divide-gray-200 rounded border border-gray-200 text-sm">
+          <h2 className="mb-1 text-sm font-semibold">Batches in progress</h2>
+          <ul className="max-h-[10vh] divide-y divide-gray-200 overflow-auto rounded border border-gray-200 text-sm">
             {batches.map((b) => (
               <li key={b.batch_id} className="flex items-center justify-between gap-3 px-3 py-2">
                 <span>
@@ -194,7 +190,7 @@ function Choose({ onStart, batches, onDeleteBatch }: { onStart: (plans: Plan[], 
 
       {error && <Notice kind="error">{error}</Notice>}
 
-      <section className="space-y-3">
+      <section className="space-y-2">
         <h2 className="text-sm font-semibold">1. Products that share a theme</h2>
         <div className="flex gap-2">
           <ClearableInput className={inputCls} value={q} onChange={(e) => setQ(e.target.value)} onClear={() => { setQ(""); setFound(null); }}
@@ -208,7 +204,7 @@ function Choose({ onStart, batches, onDeleteBatch }: { onStart: (plans: Plan[], 
               <button type="button" className={btn2Cls} onClick={selectAll}>Select all</button>
               <button type="button" className={btn2Cls} onClick={() => setPicked(new Map())}>Clear</button>
             </div>
-            <ul className="max-h-96 divide-y divide-gray-200 overflow-auto rounded border border-gray-200 text-sm">
+            <ul className="max-h-[17vh] divide-y divide-gray-200 overflow-auto rounded border border-gray-200 text-sm">
               {found.map((p) => {
                 const no = p.universal || p.machines === 0;
                 return (
@@ -228,7 +224,7 @@ function Choose({ onStart, batches, onDeleteBatch }: { onStart: (plans: Plan[], 
         {picked.size > 0 && <p className="text-sm text-gray-700">{picked.size} selected, about {totalMachines} drafts in all (before skipping any that look listed).</p>}
       </section>
 
-      <section className="space-y-3">
+      <section className="space-y-2">
         <h2 className="text-sm font-semibold">2. The listing to use as the mold</h2>
         <p className="text-xs text-gray-500">
           Its category, shipping, return rules and policies are copied onto every draft. The store is the mold's store. An active, ended or draft listing works.
@@ -242,7 +238,7 @@ function Choose({ onStart, batches, onDeleteBatch }: { onStart: (plans: Plan[], 
           <Notice kind="success">Mold: {mold.title} ({mold.store}{mold.item_id ? `, item ${mold.item_id}` : ", draft"})</Notice>
         )}
         {molds && (
-          <ul className="max-h-72 divide-y divide-gray-200 overflow-auto rounded border border-gray-200 text-sm">
+          <ul className="max-h-[15vh] divide-y divide-gray-200 overflow-auto rounded border border-gray-200 text-sm">
             {molds.listings.map((m) => (
               <li key={m.item_id} className="flex items-center justify-between gap-3 px-3 py-2">
                 <span className="min-w-0">{m.title}<span className="ml-2 text-xs text-gray-500">{m.store} · {m.status ?? "?"} · {m.item_id}</span></span>
@@ -260,46 +256,38 @@ function Choose({ onStart, batches, onDeleteBatch }: { onStart: (plans: Plan[], 
         )}
       </section>
 
-      <section className="space-y-2">
+      <section className="space-y-1">
         <h2 className="text-sm font-semibold">3. Manufacturer part number</h2>
-        <label className="flex items-start gap-2 text-sm">
-          <input type="checkbox" className="mt-1" checked={showMpn} onChange={(e) => setShowMpn(e.target.checked)} />
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={showMpn} onChange={(e) => setShowMpn(e.target.checked)} />
           <span>Include the manufacturer part number in these listings (usually leave this off).</span>
         </label>
       </section>
 
-      <section className="space-y-2">
+      <section className="space-y-1">
         <h2 className="text-sm font-semibold">4. Shipping prices</h2>
-        <label className="flex items-start gap-2 text-sm">
-          <input type="checkbox" className="mt-1" checked={ship.on} onChange={(e) => setShip({ ...ship, on: e.target.checked })} />
-          <span>
-            Set the shipping prices on every draft. The first shipping service on the model listing is made free. Priority and Express are worked out
-            for each product from its own weight and box size, and shown on that product's page where you can change them. Without this, the model
-            listing's prices are copied as they are.
-          </span>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={ship.on} onChange={(e) => setShip({ ...ship, on: e.target.checked })} />
+          <span>Set the shipping prices on every draft: first service free, Priority and Express worked out for each product from its weight and box size (you can change them on each product's page). Unticked, the model listing's prices are copied as they are.</span>
         </label>
         {ship.on && (
-          <div className="grid max-w-xl grid-cols-[14rem_1fr] items-center gap-2 text-sm">
-            <span>Price for destinations in zone</span>
-            <select className={inputCls} value={ship.zone} onChange={(e) => setShip({ ...ship, zone: e.target.value })}>
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span>Zone</span>
+            <select className={`${inputCls} !w-auto`} value={ship.zone} onChange={(e) => setShip({ ...ship, zone: e.target.value })}>
               {[2, 3, 4, 5, 6, 7, 8, 9].map((z) => <option key={z} value={z}>{z}{z === 4 ? " (mid-range)" : z === 8 ? " (coast to coast, recommended)" : z === 9 ? " (Alaska, Hawaii, territories)" : ""}</option>)}
             </select>
-            <span>Margin added to each upgrade ($)</span>
-            <input className={inputCls} inputMode="decimal" value={ship.margin} onChange={(e) => setShip({ ...ship, margin: e.target.value })} />
+            <span className="ml-3">Margin per upgrade ($)</span>
+            <input className={`${inputCls} !w-24`} inputMode="decimal" value={ship.margin} onChange={(e) => setShip({ ...ship, margin: e.target.value })} />
           </div>
-        )}
-        {ship.on && (
-          <p className="text-xs text-gray-500">
-            Upgrade price = what the faster service costs minus what Ground Advantage costs to that zone, plus the margin, rounded up to .99.
-            Pricing for zone 8 means you do not lose money when the far warehouse ships.
-          </p>
         )}
         {ship.on && <RatesPanel />}
       </section>
 
-      <button type="button" className={btnCls} disabled={busy || picked.size === 0 || !mold} onClick={() => void start()}>
-        {busy ? "Reading the machines…" : "Start with the first product"}
-      </button>
+      <div className="sticky bottom-0 z-10 border-t border-gray-200 bg-white py-3">
+        <button type="button" className={btnCls} disabled={busy || picked.size === 0 || !mold} onClick={() => void start()}>
+          {busy ? "Reading the machines…" : "Start with the first product"}
+        </button>
+      </div>
     </div>
   );
 }
@@ -410,81 +398,37 @@ function BuildProduct({
 
       {plan.no_year > 0 && <Notice>{plan.no_year} fitment entr{plan.no_year === 1 ? "y has" : "ies have"} no year and will be left out.</Notice>}
 
-      <div className={`grid gap-4 ${ship.on ? "lg:grid-cols-2" : ""}`}>
-        <section className="space-y-2">
-          <h3 className="text-sm font-semibold">Title</h3>
-          <label className="flex items-center gap-2 text-sm">
-            <input type="radio" checked={mode === "custom"} onChange={() => setMode("custom")} /> Use my own words
-          </label>
-          {mode === "custom" && (
-            <div className="ml-6 space-y-1">
-              <input className={inputCls} value={base} onChange={(e) => setBase(e.target.value)} disabled={working || finished}
-                placeholder="Recoil Rewind Starter Pull Start Full Assembly | Recoil Rewind Starter Pull Start Assembly | ... Assy" />
-              <details className="text-xs text-gray-500">
-                <summary className="cursor-pointer">How the title is built and shortened</summary>
-                <p className="mt-1">
-                Each title becomes: your words, a | bar, make, model, years. Separate alternatives with | (longest first): the years are kept and a shorter
-                wording is used when it won't fit 80 characters. Before any wording is shortened, trim words in the model are abbreviated in the title (Limited to Ltd, Sport to Spt, Adrenaline to Adr, Blizzard to Blz, Highmark to HM) and stay in full in the description. To control the order yourself use {"{make} {model} {compact} {years}"} (compact is the model without spaces, ZR580).
-              </p>
-              </details>
-            </div>
-          )}
-          <label className="flex items-center gap-2 text-sm">
-            <input type="radio" checked={mode === "product"} onChange={() => setMode("product")} /> Use the product title: {plan.title}
-          </label>
-          {tErr && <Notice kind="error">{tErr}</Notice>}
-          {titles.length > 0 && (
-            <ul className="max-h-[26vh] overflow-auto rounded border border-gray-200 bg-gray-50 p-3 text-sm">
-              {titles.map((t) => (
-                <li key={t.model_id} className="py-0.5">
-                  {t.title} <span className={`text-xs ${t.length > 80 ? "text-red-600" : "text-gray-400"}`}>{t.length}</span>
-                  {t.notes.map((n) => <span key={n} className="ml-2 text-xs text-amber-700">{n}</span>)}
-                </li>
-              ))}
-              {sel.size > titles.length && <li className="pt-1 text-xs text-gray-500">…and {sel.size - titles.length} more like these.</li>}
-            </ul>
-          )}
-        </section>
-        {ship.on && (
-          <section className="space-y-2">
-            <h3 className="text-sm font-semibold">Shipping for this product</h3>
-            {quote === null && <p className="text-sm text-gray-500">Working out the shipping…</p>}
-            {quote && quote.ok && (
-              <p className="text-xs text-gray-600">
-                Box {quote.dims?.map((d) => d.toFixed(1)).join(" × ")} in, {quote.weight_oz?.toFixed(1)} oz, billed as {quote.billable_lb} lb ({quote.billed_by}).
-                To zone {quote.zone} it costs you about {money(quote.ground)} by Ground Advantage, {money(quote.priority_cost)} by Priority and {money(quote.express_cost)} by Express
-                ({quote.rates}). Free shipping means the item price needs to carry about {money(quote.ground)}
-                {quote.item_price !== null && quote.item_price !== undefined ? ` (the product's price is ${money(quote.item_price)})` : ""}; the price is not changed here.
-                {(quote.notes ?? []).map((n) => ` ${n}`).join("")}
-              </p>
-            )}
-            {quote && !quote.ok && (
-              <div className="space-y-2">
-                <Notice kind="error">{quote.reason}</Notice>
-                <label className="flex items-center gap-2 text-sm">
-                  <input type="checkbox" checked={useMold} disabled={working || finished} onChange={(e) => setUseMold(e.target.checked)} />
-                  Copy the model listing's shipping prices as they are for this product instead
-                </label>
-                {!useMold && <p className="text-xs text-gray-500">Or type the prices below (at least one).</p>}
-              </div>
-            )}
-            {quote && !useMold && (
-              <div className="grid max-w-xl grid-cols-[8rem_1fr_1fr] items-center gap-2 text-sm">
-                <span />
-                <span className="text-xs text-gray-500">Price</span>
-                <span className="text-xs text-gray-500">Each extra item</span>
-                <span>Priority Mail</span>
-                <input className={inputCls} inputMode="decimal" value={sp.priority} disabled={working || finished} onChange={(e) => setSp({ ...sp, priority: e.target.value })} />
-                <input className={inputCls} inputMode="decimal" value={sp.priorityExtra} disabled={working || finished} onChange={(e) => setSp({ ...sp, priorityExtra: e.target.value })} />
-                <span>Express</span>
-                <input className={inputCls} inputMode="decimal" value={sp.express} disabled={working || finished} onChange={(e) => setSp({ ...sp, express: e.target.value })} />
-                <input className={inputCls} inputMode="decimal" value={sp.expressExtra} disabled={working || finished} onChange={(e) => setSp({ ...sp, expressExtra: e.target.value })} />
-              </div>
-            )}
-            {quote && !useMold && <p className="text-xs text-gray-500">The first service stays free. Leave a price blank to not offer that service.</p>}
-          </section>
+      <section className="space-y-2">
+        <h3 className="text-sm font-semibold">Title</h3>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="radio" checked={mode === "custom"} onChange={() => setMode("custom")} /> Use my own words
+        </label>
+        {mode === "custom" && (
+          <div className="ml-6 space-y-1">
+            <input className={inputCls} value={base} onChange={(e) => setBase(e.target.value)} disabled={working || finished}
+              placeholder="Recoil Rewind Starter Pull Start Full Assembly | Recoil Rewind Starter Pull Start Assembly | ... Assy" />
+            <p className="text-xs text-gray-500">
+              Each title becomes: your words, a | bar, make, model, years. Separate alternatives with | (longest first): the years are kept and a shorter
+              wording is used when it won't fit 80 characters. Before any wording is shortened, trim words in the model are abbreviated in the title (Limited to Ltd, Sport to Spt, Adrenaline to Adr, Blizzard to Blz, Highmark to HM) and stay in full in the description. To control the order yourself use {"{make} {model} {compact} {years}"} (compact is the model without spaces, ZR580).
+            </p>
+          </div>
         )}
-      </div>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="radio" checked={mode === "product"} onChange={() => setMode("product")} /> Use the product title: {plan.title}
+        </label>
+        {tErr && <Notice kind="error">{tErr}</Notice>}
+        {titles.length > 0 && (
+          <ul className="max-h-[17vh] overflow-auto rounded border border-gray-200 bg-gray-50 p-2 text-sm">
+            {titles.map((t) => (
+              <li key={t.model_id} className="py-0.5">
+                {t.title} <span className={`text-xs ${t.length > 80 ? "text-red-600" : "text-gray-400"}`}>{t.length}</span>
+                {t.notes.map((n) => <span key={n} className="ml-2 text-xs text-amber-700">{n}</span>)}
+              </li>
+            ))}
+            {sel.size > titles.length && <li className="pt-1 text-xs text-gray-500">…and {sel.size - titles.length} more like these.</li>}
+          </ul>
+        )}
+      </section>
 
       <section className="space-y-2">
         <div className="flex items-center gap-3">
@@ -492,7 +436,7 @@ function BuildProduct({
           <button type="button" className={btn2Cls} disabled={working || finished} onClick={() => setSel(new Set(open.map((m) => m.model_id)))}>All</button>
           <button type="button" className={btn2Cls} disabled={working || finished} onClick={() => setSel(new Set())}>None</button>
         </div>
-        <ul className="max-h-[26vh] divide-y divide-gray-200 overflow-auto rounded border border-gray-200 text-sm">
+        <ul className="max-h-[17vh] divide-y divide-gray-200 overflow-auto rounded border border-gray-200 text-sm">
           {plan.machines.map((m) => (
             <li key={m.model_id} className="flex items-center gap-3 px-3 py-1.5">
               <input type="checkbox" disabled={m.draft_id !== null || working || finished} checked={sel.has(m.model_id)} onChange={() => toggle(m.model_id)} />
@@ -503,6 +447,46 @@ function BuildProduct({
           ))}
         </ul>
       </section>
+
+      {ship.on && (
+        <section className="space-y-2">
+          <h3 className="text-sm font-semibold">Shipping for this product</h3>
+          {quote === null && <p className="text-sm text-gray-500">Working out the shipping…</p>}
+          {quote && quote.ok && (
+            <p className="text-xs text-gray-600">
+              Box {quote.dims?.map((d) => d.toFixed(1)).join(" × ")} in, {quote.weight_oz?.toFixed(1)} oz, billed as {quote.billable_lb} lb ({quote.billed_by}).
+              To zone {quote.zone} it costs you about {money(quote.ground)} by Ground Advantage, {money(quote.priority_cost)} by Priority and {money(quote.express_cost)} by Express
+              ({quote.rates}). Free shipping means the item price needs to carry about {money(quote.ground)}
+              {quote.item_price !== null && quote.item_price !== undefined ? ` (the product's price is ${money(quote.item_price)})` : ""}; the price is not changed here.
+              {(quote.notes ?? []).map((n) => ` ${n}`).join("")}
+            </p>
+          )}
+          {quote && !quote.ok && (
+            <div className="space-y-2">
+              <Notice kind="error">{quote.reason}</Notice>
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={useMold} disabled={working || finished} onChange={(e) => setUseMold(e.target.checked)} />
+                Copy the model listing's shipping prices as they are for this product instead
+              </label>
+              {!useMold && <p className="text-xs text-gray-500">Or type the prices below (at least one).</p>}
+            </div>
+          )}
+          {quote && !useMold && (
+            <div className="grid max-w-xl grid-cols-[8rem_1fr_1fr] items-center gap-2 text-sm">
+              <span />
+              <span className="text-xs text-gray-500">Price</span>
+              <span className="text-xs text-gray-500">Each extra item</span>
+              <span>Priority Mail</span>
+              <input className={inputCls} inputMode="decimal" value={sp.priority} disabled={working || finished} onChange={(e) => setSp({ ...sp, priority: e.target.value })} />
+              <input className={inputCls} inputMode="decimal" value={sp.priorityExtra} disabled={working || finished} onChange={(e) => setSp({ ...sp, priorityExtra: e.target.value })} />
+              <span>Express</span>
+              <input className={inputCls} inputMode="decimal" value={sp.express} disabled={working || finished} onChange={(e) => setSp({ ...sp, express: e.target.value })} />
+              <input className={inputCls} inputMode="decimal" value={sp.expressExtra} disabled={working || finished} onChange={(e) => setSp({ ...sp, expressExtra: e.target.value })} />
+            </div>
+          )}
+          {quote && !useMold && <p className="text-xs text-gray-500">The first service stays free. Leave a price blank to not offer that service.</p>}
+        </section>
+      )}
 
       {error && <Notice kind="error">{error}</Notice>}
       {working && <Notice>Making drafts… {done ?? 0} of {ids.length} so far. Keep this page open.</Notice>}
