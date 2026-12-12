@@ -4,7 +4,7 @@ Title and description text for the batch eBay drafts (see ebay_batch.py). No dat
 Title: one title per machine (make + model) of a product, built from a "base" the person types for that product, or from the
 product's own title. The base is wrapped as   {base} | {make} {model} {years}   unless it holds one of the tokens
 {make} {model} {compact} {years}, in which case it is used as the whole title. It is always cut to eBay's 80 characters:
-the years go from a list to a range, then the bar is left out, then the words of the base are shortened from the end; the years are only dropped when even one word and the range do not fit. the machine is never cut. No compact model ("ZR580" for "ZR 580") is
+the years go from a list to a range, then trim words are abbreviated (Limited to Ltd, Sport to Spt; the description keeps them in full), then the words of the base are shortened from the end; the bar always stays; the years are only dropped when even one word and the range do not fit. the machine is never cut. No compact model ("ZR580" for "ZR 580") is
 added to the end on its own, so every title ends the same way; it is only used where a base holds the {compact} token.
 
 Description: the product's description with the machine line ("Fits:" or "Fitment:") replaced by this machine's line.
@@ -56,45 +56,78 @@ def _drop_text(base: str, remove: list[str]) -> str:
     return " ".join(base.split())
 
 
+# Trim words that are shortened in the TITLE when it is too long. The description's Fits line always has them in full.
+ABBREVIATIONS = {"limited": "Ltd", "sport": "Spt", "adrenaline": "Adr", "blizzard": "Blz", "highmark": "HM"}
+
+
+def model_variants(model: str) -> list[tuple[str, list[tuple[str, str]]]]:
+    """The model as is, then with its abbreviable words shortened one more at a time, the last word of the name first (the trim sits
+    at the end: "MXZ 600 Adrenaline X" -> X is not shortened, Adrenaline is). Each entry: (model text, [(long word, short word), ...])."""
+    words = model.split()
+    idx = [i for i, w in enumerate(words) if w.lower() in ABBREVIATIONS]
+    out: list[tuple[str, list[tuple[str, str]]]] = [(model, [])]
+    done: list[int] = []
+    for i in reversed(idx):
+        done.append(i)
+        ws = list(words)
+        for j in done:
+            ws[j] = ABBREVIATIONS[words[j].lower()]
+        out.append((" ".join(ws), [(words[j], ABBREVIATIONS[words[j].lower()]) for j in sorted(done)]))
+    return out
+
+
+def _abbr_note(pairs: list[tuple[str, str]]) -> list[str]:
+    if not pairs:
+        return []
+    return ["Shortened in the title: " + ", ".join(f"{a} to {b}" for a, b in pairs) + ". The description has it in full."]
+
+
 def build_title(make: str, model: str, years, base: str, remove=(), limit: int = 80) -> tuple[str, list[str]]:
-    """The title for one machine, and notes about anything that had to be left out.
+    """The title for one machine, and notes about anything that had to be left out or shortened.
 
     The base may hold alternatives split by | (longest wording first, e.g. "... Full Assembly | ... Assembly | ... Assy"). The years are
-    kept in preference to the longest wording: each alternative is tried with the years before any is tried without them."""
+    kept in preference to the longest wording: each alternative is tried with the years before any is tried without them. The bar
+    stays in the title; what gives instead is, in order: the list of years becomes a range, words such as Limited and Sport are
+    abbreviated (Ltd, Spt), and only then are the words of the base shortened from the end."""
     make, model = " ".join(str(make).split()), " ".join(str(model).split())
     alts = [" ".join(_drop_text(x, list(remove)).split()) for x in (base or "").split("|")]
     alts = [x for x in alts if x] or [""]
-    compact = model.replace(" ", "") if " " in model and model.replace(" ", "").lower() != model.lower() else ""
     vs = year_variants(years)
     with_years = [v for v in vs if v] or [""]
-    # 1. the years are never dropped to keep a longer wording: every year, then a range, with each wording (longest first).
-    #    The bar (" | ") goes before any wording is shortened: it is the first thing left out when a title is too long.
+    mvs = model_variants(model)
+
+    def compact_of(m: str) -> str:
+        return m.replace(" ", "") if " " in m and m.replace(" ", "").lower() != m.lower() else ""
+
+    # 1. the years are never dropped to keep a longer wording: every year, then a range, each tried with the model in full and then with
+    #    its trim words abbreviated, for each wording (longest first).
     for alt in alts:
         templated = any(t in alt for t in TOKENS)
-        for fits in ([True] if templated else [True, False]):
-            for yv in with_years:
-                tmpl = alt if templated else alt + (" |" if fits else "") + " {make} {model} {years}"
-                for comp in ([compact, ""] if compact else [""]):
-                    t = _render(tmpl, make, model, comp, yv)
+        for yv in with_years:
+            tmpl = alt if templated else alt + " | {make} {model} {years}"
+            for mtxt, pairs in mvs:
+                cp = compact_of(mtxt)
+                for comp in ([cp, ""] if cp else [""]):
+                    t = _render(tmpl, make, mtxt, comp, yv)
                     if 0 < len(t) <= limit:
-                        return t, ([] if fits else ["The | was left out to fit 80 characters."])
-    # 2. still too long: shorten the words from the end (the range of years stays), the bar kept if it fits at that length
+                        return t, _abbr_note(pairs)
+    # 2. still too long: shorten the words from the end (the range of years stays, the model is as short as it goes, the bar stays)
+    mtxt, pairs = mvs[-1]
     if not any(t in alts[-1] for t in TOKENS):
         words = alts[-1].split()
         while len(words) > 1:
             words.pop()
             w = " ".join(words).rstrip(" -,/")
-            for fits in (True, False):
-                t = _render(w + (" |" if fits else "") + " {make} {model} {years}", make, model, "", with_years[-1])
-                if len(t) <= limit:
-                    return t, ["The part words were shortened to fit 80 characters."] + ([] if fits else ["The | was left out."])
+            t = _render(w + " | {make} {model} {years}", make, mtxt, "", with_years[-1])
+            if len(t) <= limit:
+                return t, ["The part words were shortened to fit 80 characters."] + _abbr_note(pairs)
     # 3. last resort, even one word and the range do not fit: the years go
     for alt in alts:
         templated = any(t in alt for t in TOKENS)
-        t = _render(alt if templated else alt + " | {make} {model}", make, model, "", "")
+        t = _render(alt if templated else alt + " | {make} {model}", make, mtxt, "", "")
         if 0 < len(t) <= limit:
-            return t, ["The years did not fit in the title."] if list(years) else []
-    t = _render(alts[-1] if any(x in alts[-1] for x in TOKENS) else alts[-1] + " | {make} {model}", make, model, "", "")
+            return t, (["The years did not fit in the title."] if list(years) else []) + _abbr_note(pairs)
+    t = _render(alts[-1] if any(x in alts[-1] for x in TOKENS) else alts[-1] + " | {make} {model}", make, mtxt, "", "")
     cut = t[:limit]
     cut = (cut.rsplit(" ", 1)[0] if " " in cut[limit // 2:] else cut).rstrip(" -,/")
     return cut, ["The title was cut to 80 characters."]
