@@ -401,7 +401,7 @@ function BuildProduct({
   const canMake = !working && !finished && ids.length > 0 && (mode === "product" || base.trim().length > 0) && shipReady;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3">
       <div>
         <p className="text-xs text-gray-500">Product {index + 1} of {total}</p>
         <h2 className="text-lg font-semibold">{plan.title}</h2>
@@ -410,37 +410,81 @@ function BuildProduct({
 
       {plan.no_year > 0 && <Notice>{plan.no_year} fitment entr{plan.no_year === 1 ? "y has" : "ies have"} no year and will be left out.</Notice>}
 
-      <section className="space-y-2">
-        <h3 className="text-sm font-semibold">Title</h3>
-        <label className="flex items-center gap-2 text-sm">
-          <input type="radio" checked={mode === "custom"} onChange={() => setMode("custom")} /> Use my own words
-        </label>
-        {mode === "custom" && (
-          <div className="ml-6 space-y-1">
-            <input className={inputCls} value={base} onChange={(e) => setBase(e.target.value)} disabled={working || finished}
-              placeholder="Recoil Rewind Starter Pull Start Full Assembly | Recoil Rewind Starter Pull Start Assembly | ... Assy" />
-            <p className="text-xs text-gray-500">
-              Each title becomes: your words, a | bar, make, model, years. Separate alternatives with | (longest first): the years are kept and a shorter
-              wording is used when it won't fit 80 characters. Before any wording is shortened, trim words in the model are abbreviated in the title (Limited to Ltd, Sport to Spt, Adrenaline to Adr, Blizzard to Blz, Highmark to HM) and stay in full in the description. To control the order yourself use {"{make} {model} {compact} {years}"} (compact is the model without spaces, ZR580).
-            </p>
-          </div>
+      <div className={`grid gap-4 ${ship.on ? "lg:grid-cols-2" : ""}`}>
+        <section className="space-y-2">
+          <h3 className="text-sm font-semibold">Title</h3>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="radio" checked={mode === "custom"} onChange={() => setMode("custom")} /> Use my own words
+          </label>
+          {mode === "custom" && (
+            <div className="ml-6 space-y-1">
+              <input className={inputCls} value={base} onChange={(e) => setBase(e.target.value)} disabled={working || finished}
+                placeholder="Recoil Rewind Starter Pull Start Full Assembly | Recoil Rewind Starter Pull Start Assembly | ... Assy" />
+              <details className="text-xs text-gray-500">
+                <summary className="cursor-pointer">How the title is built and shortened</summary>
+                <p className="mt-1">
+                Each title becomes: your words, a | bar, make, model, years. Separate alternatives with | (longest first): the years are kept and a shorter
+                wording is used when it won't fit 80 characters. Before any wording is shortened, trim words in the model are abbreviated in the title (Limited to Ltd, Sport to Spt, Adrenaline to Adr, Blizzard to Blz, Highmark to HM) and stay in full in the description. To control the order yourself use {"{make} {model} {compact} {years}"} (compact is the model without spaces, ZR580).
+              </p>
+              </details>
+            </div>
+          )}
+          <label className="flex items-center gap-2 text-sm">
+            <input type="radio" checked={mode === "product"} onChange={() => setMode("product")} /> Use the product title: {plan.title}
+          </label>
+          {tErr && <Notice kind="error">{tErr}</Notice>}
+          {titles.length > 0 && (
+            <ul className="max-h-[26vh] overflow-auto rounded border border-gray-200 bg-gray-50 p-3 text-sm">
+              {titles.map((t) => (
+                <li key={t.model_id} className="py-0.5">
+                  {t.title} <span className={`text-xs ${t.length > 80 ? "text-red-600" : "text-gray-400"}`}>{t.length}</span>
+                  {t.notes.map((n) => <span key={n} className="ml-2 text-xs text-amber-700">{n}</span>)}
+                </li>
+              ))}
+              {sel.size > titles.length && <li className="pt-1 text-xs text-gray-500">…and {sel.size - titles.length} more like these.</li>}
+            </ul>
+          )}
+        </section>
+        {ship.on && (
+          <section className="space-y-2">
+            <h3 className="text-sm font-semibold">Shipping for this product</h3>
+            {quote === null && <p className="text-sm text-gray-500">Working out the shipping…</p>}
+            {quote && quote.ok && (
+              <p className="text-xs text-gray-600">
+                Box {quote.dims?.map((d) => d.toFixed(1)).join(" × ")} in, {quote.weight_oz?.toFixed(1)} oz, billed as {quote.billable_lb} lb ({quote.billed_by}).
+                To zone {quote.zone} it costs you about {money(quote.ground)} by Ground Advantage, {money(quote.priority_cost)} by Priority and {money(quote.express_cost)} by Express
+                ({quote.rates}). Free shipping means the item price needs to carry about {money(quote.ground)}
+                {quote.item_price !== null && quote.item_price !== undefined ? ` (the product's price is ${money(quote.item_price)})` : ""}; the price is not changed here.
+                {(quote.notes ?? []).map((n) => ` ${n}`).join("")}
+              </p>
+            )}
+            {quote && !quote.ok && (
+              <div className="space-y-2">
+                <Notice kind="error">{quote.reason}</Notice>
+                <label className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={useMold} disabled={working || finished} onChange={(e) => setUseMold(e.target.checked)} />
+                  Copy the model listing's shipping prices as they are for this product instead
+                </label>
+                {!useMold && <p className="text-xs text-gray-500">Or type the prices below (at least one).</p>}
+              </div>
+            )}
+            {quote && !useMold && (
+              <div className="grid max-w-xl grid-cols-[8rem_1fr_1fr] items-center gap-2 text-sm">
+                <span />
+                <span className="text-xs text-gray-500">Price</span>
+                <span className="text-xs text-gray-500">Each extra item</span>
+                <span>Priority Mail</span>
+                <input className={inputCls} inputMode="decimal" value={sp.priority} disabled={working || finished} onChange={(e) => setSp({ ...sp, priority: e.target.value })} />
+                <input className={inputCls} inputMode="decimal" value={sp.priorityExtra} disabled={working || finished} onChange={(e) => setSp({ ...sp, priorityExtra: e.target.value })} />
+                <span>Express</span>
+                <input className={inputCls} inputMode="decimal" value={sp.express} disabled={working || finished} onChange={(e) => setSp({ ...sp, express: e.target.value })} />
+                <input className={inputCls} inputMode="decimal" value={sp.expressExtra} disabled={working || finished} onChange={(e) => setSp({ ...sp, expressExtra: e.target.value })} />
+              </div>
+            )}
+            {quote && !useMold && <p className="text-xs text-gray-500">The first service stays free. Leave a price blank to not offer that service.</p>}
+          </section>
         )}
-        <label className="flex items-center gap-2 text-sm">
-          <input type="radio" checked={mode === "product"} onChange={() => setMode("product")} /> Use the product title: {plan.title}
-        </label>
-        {tErr && <Notice kind="error">{tErr}</Notice>}
-        {titles.length > 0 && (
-          <ul className="max-h-80 overflow-auto rounded border border-gray-200 bg-gray-50 p-3 text-sm">
-            {titles.map((t) => (
-              <li key={t.model_id} className="py-0.5">
-                {t.title} <span className={`text-xs ${t.length > 80 ? "text-red-600" : "text-gray-400"}`}>{t.length}</span>
-                {t.notes.map((n) => <span key={n} className="ml-2 text-xs text-amber-700">{n}</span>)}
-              </li>
-            ))}
-            {sel.size > titles.length && <li className="pt-1 text-xs text-gray-500">…and {sel.size - titles.length} more like these.</li>}
-          </ul>
-        )}
-      </section>
+      </div>
 
       <section className="space-y-2">
         <div className="flex items-center gap-3">
@@ -448,7 +492,7 @@ function BuildProduct({
           <button type="button" className={btn2Cls} disabled={working || finished} onClick={() => setSel(new Set(open.map((m) => m.model_id)))}>All</button>
           <button type="button" className={btn2Cls} disabled={working || finished} onClick={() => setSel(new Set())}>None</button>
         </div>
-        <ul className="max-h-80 divide-y divide-gray-200 overflow-auto rounded border border-gray-200 text-sm">
+        <ul className="max-h-[26vh] divide-y divide-gray-200 overflow-auto rounded border border-gray-200 text-sm">
           {plan.machines.map((m) => (
             <li key={m.model_id} className="flex items-center gap-3 px-3 py-1.5">
               <input type="checkbox" disabled={m.draft_id !== null || working || finished} checked={sel.has(m.model_id)} onChange={() => toggle(m.model_id)} />
@@ -459,46 +503,6 @@ function BuildProduct({
           ))}
         </ul>
       </section>
-
-      {ship.on && (
-        <section className="space-y-2">
-          <h3 className="text-sm font-semibold">Shipping for this product</h3>
-          {quote === null && <p className="text-sm text-gray-500">Working out the shipping…</p>}
-          {quote && quote.ok && (
-            <p className="text-xs text-gray-600">
-              Box {quote.dims?.map((d) => d.toFixed(1)).join(" × ")} in, {quote.weight_oz?.toFixed(1)} oz, billed as {quote.billable_lb} lb ({quote.billed_by}).
-              To zone {quote.zone} it costs you about {money(quote.ground)} by Ground Advantage, {money(quote.priority_cost)} by Priority and {money(quote.express_cost)} by Express
-              ({quote.rates}). Free shipping means the item price needs to carry about {money(quote.ground)}
-              {quote.item_price !== null && quote.item_price !== undefined ? ` (the product's price is ${money(quote.item_price)})` : ""}; the price is not changed here.
-              {(quote.notes ?? []).map((n) => ` ${n}`).join("")}
-            </p>
-          )}
-          {quote && !quote.ok && (
-            <div className="space-y-2">
-              <Notice kind="error">{quote.reason}</Notice>
-              <label className="flex items-center gap-2 text-sm">
-                <input type="checkbox" checked={useMold} disabled={working || finished} onChange={(e) => setUseMold(e.target.checked)} />
-                Copy the model listing's shipping prices as they are for this product instead
-              </label>
-              {!useMold && <p className="text-xs text-gray-500">Or type the prices below (at least one).</p>}
-            </div>
-          )}
-          {quote && !useMold && (
-            <div className="grid max-w-xl grid-cols-[8rem_1fr_1fr] items-center gap-2 text-sm">
-              <span />
-              <span className="text-xs text-gray-500">Price</span>
-              <span className="text-xs text-gray-500">Each extra item</span>
-              <span>Priority Mail</span>
-              <input className={inputCls} inputMode="decimal" value={sp.priority} disabled={working || finished} onChange={(e) => setSp({ ...sp, priority: e.target.value })} />
-              <input className={inputCls} inputMode="decimal" value={sp.priorityExtra} disabled={working || finished} onChange={(e) => setSp({ ...sp, priorityExtra: e.target.value })} />
-              <span>Express</span>
-              <input className={inputCls} inputMode="decimal" value={sp.express} disabled={working || finished} onChange={(e) => setSp({ ...sp, express: e.target.value })} />
-              <input className={inputCls} inputMode="decimal" value={sp.expressExtra} disabled={working || finished} onChange={(e) => setSp({ ...sp, expressExtra: e.target.value })} />
-            </div>
-          )}
-          {quote && !useMold && <p className="text-xs text-gray-500">The first service stays free. Leave a price blank to not offer that service.</p>}
-        </section>
-      )}
 
       {error && <Notice kind="error">{error}</Notice>}
       {working && <Notice>Making drafts… {done ?? 0} of {ids.length} so far. Keep this page open.</Notice>}
