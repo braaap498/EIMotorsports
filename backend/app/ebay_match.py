@@ -6,7 +6,7 @@ Our names carry things eBay keeps elsewhere, and eBay words the model differentl
   ours: "850 RMK KHAOS Matryx 155 2.75in."        eBay: Model "RMK KHAOS MATRYX 850", Submodel "155in"
   ours: "Patriot 9R SwitchBack Assault 146 - X"    eBay: Model "...", Submodel "146in"
 
-  * A TRACK LENGTH (121-174, from the third word on) and the LUG HEIGHT that follows it ("2.75in.", "3in") are not part of the model:
+  * A TRACK LENGTH (121-174, from the third word on, or the second after a name with a digit in it such as "M7") and the LUG HEIGHT that follows it ("2.75in.", "3in") are not part of the model:
     eBay lists them as the Submodel ("146in", "155in", "163 3in", "165 2.75in"). parse_track() takes them out of the name.
   * eBay may put the words in another order ("850 RMK KHAOS" is "RMK KHAOS MATRYX 850" there). place_model() finds the eBay model
     whose words are ALL in our name, in any order (MX Z = MXZ), as well as the older "our name starts with eBay's name" rule.
@@ -60,8 +60,10 @@ def parse_track(model: str) -> Track:
     i = 0
     while i < len(words):
         w = words[i]
-        wc = w.strip(".,")
-        if track is None and i >= 2 and re.fullmatch(r"\d{3}", wc) and TRACK_MIN <= int(wc) <= TRACK_MAX:
+        wc = w.strip(".,()")                                  # "(153)" is a track length too
+        # from the third word on; or the second word when the first has a digit in it ("M7 153", "M8 153 Limited"), never "SX 150"
+        early = i >= 2 or (i == 1 and any(c.isdigit() for c in words[0]))
+        if track is None and early and re.fullmatch(r"\d{3}", wc) and TRACK_MIN <= int(wc) <= TRACK_MAX:
             track = wc
             if i + 1 < len(words):
                 m = _LUG.match(words[i + 1])
