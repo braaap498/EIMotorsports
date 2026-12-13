@@ -42,6 +42,7 @@ type Quote = {
 };
 // What one product's settings carry to the products after it: how the title is made and which shipping choices were made (the prices are worked out again per product)
 type Carry = { mode: "custom" | "product"; base: string; useMold: boolean; noPriority: boolean; noExpress: boolean; note?: string };
+type RestRow = { title: string; created: number; skipped: number; failed: string[]; empty: number; notes: string[]; error?: string };
 type RateStatus = { loaded: boolean; label: string; loaded_at: string | null };
 const money = (n: number | null | undefined) => (n === null || n === undefined ? "" : `$${n.toFixed(2)}`);
 
@@ -297,11 +298,11 @@ function Choose({ onStart, batches, onDeleteBatch }: { onStart: (plans: Plan[], 
 /* ---------------------------------------------------- 2. one product */
 
 function BuildProduct({
-  plan, index, total, mold, showMpn, ship, batchId, onBatch, onNext, onFinish, onCancel, carry, onCarry,
+  plan, index, total, mold, showMpn, ship, batchId, onBatch, onNext, onFinish, onCancel, carry, onRunRest,
 }: {
   plan: Plan; index: number; total: number; mold: Mold; showMpn: boolean; ship: Ship; batchId: string | null;
   onBatch: (id: string) => void; onNext: () => void; onFinish: () => void; onCancel: () => void;
-  carry: Carry | null; onCarry: (c: Carry) => void;
+  carry: Carry | null; onRunRest: (from: number, c: Carry) => void;
 }) {
   const open = plan.machines.filter((m) => m.draft_id === null);
   const [mode, setMode] = useState<"custom" | "product">(carry?.mode ?? "custom");
@@ -356,7 +357,8 @@ function BuildProduct({
     return () => { live = false; clearTimeout(t); };
   }, [plan.id, mode, base, showMpn, ids]);
 
-  async function make() {
+  async function make(): Promise<boolean> {
+    let ok = true;
     setWorking(true);
     setError("");
     const all: NonNullable<typeof res> = { created: [], skipped: [], failed: [], warnings: [] };
@@ -379,11 +381,13 @@ function BuildProduct({
       }
     } catch (e) {
       setError(errMsg(e));
+      ok = false;
     } finally {
       setWorking(false);
       setDone(null);
       setRes({ ...all });
     }
+    return ok;
   }
 
   function toggle(id: number) {
@@ -533,9 +537,14 @@ function BuildProduct({
           </button>
         )}
         {index + 1 < total && (
-          <button type="button" className={btn2Cls} disabled={working || carried}
-            onClick={() => { onCarry({ mode, base, note: compatNote, useMold, noPriority: quote?.ok === true && !useMold && sp.priority.trim() === "", noExpress: quote?.ok === true && !useMold && sp.express.trim() === "" }); setCarried(true); }}>
-            {carried ? "Applied to the remaining products" : "Use these settings for the remaining products"}
+          <button type="button" className={btn2Cls} disabled={working || carried || (!finished && !canMake)}
+            onClick={async () => {
+              const c: Carry = { mode, base, note: compatNote, useMold, noPriority: quote?.ok === true && !useMold && sp.priority.trim() === "", noExpress: quote?.ok === true && !useMold && sp.express.trim() === "" };
+              setCarried(true);
+              if (!finished && !(await make())) { setCarried(false); return; }     // this product first, if its drafts are not made yet
+              onRunRest(index + 1, c);
+            }}>
+            {finished ? `Make drafts for the remaining ${total - index - 1} product${total - index - 1 === 1 ? "" : "s"} with these settings` : `Make this product and the remaining ${total - index - 1} with these settings`}
           </button>
         )}
         <button type="button" className={btn2Cls} disabled={working} onClick={onCancel}>Cancel all</button>
@@ -682,6 +691,64 @@ function Inner() {
   const [batches, setBatches] = useState<BatchRow[]>([]);
   const [skipped, setSkipped] = useState<string[]>([]);
   const [carry, setCarry] = useState<Carry | null>(null);
+  const [rest, setRest] = useState<{ running: boolean; at: number; total: number; rows: RestRow[] } | null>(null);
+  const batchRef = useRef<string | null>(null);
+  const stopRef = useRef(false);
+
+  // Make the drafts for every product from `from` on, one after another, with the settings carried from the product before. A product that
+  // fails is listed at the end and the run goes on with the next one.
+  async function runRest(from: number, c: Carry) {
+    if (!plans || !mold) return;
+    stopRef.current = false;
+    const todo = plans.slice(from);
+    const rows: RestRow[] = [];
+    setCarry(c);
+    setRest({ running: true, at: 0, total: todo.length, rows: [] });
+    const margin = Number(ship.margin.replace(",", "."));
+    for (let n = 0; n < todo.length; n++) {
+      if (stopRef.current) break;
+      const p = todo[n];
+      setRest({ running: true, at: n, total: todo.length, rows: [...rows] });
+      const row: RestRow = { title: p.title, created: 0, skipped: 0, failed: [], empty: 0, notes: [] };
+      try {
+        const open = p.machines.filter((m) => m.draft_id === null && !m.maybe_listed).map((m) => m.model_id);
+        if (open.length === 0) {
+          row.notes.push("No machines to draft (they already have drafts or may already be listed).");
+        } else {
+          let shipPrices: { priority: string; priority_extra: string; express: string; express_extra: string } | null = null;
+          if (ship.on && !c.useMold) {
+            const q = await api<Quote>("/ebay-batch/ship-quote", { method: "POST", body: { product_id: p.id, zone: Number(ship.zone) || 8, margin: Number.isFinite(margin) && margin >= 0 ? margin : 1 } });
+            if (!q.ok || !q.prices) throw new Error(`Shipping could not be worked out: ${q.reason ?? "unknown reason"}. Make this product by hand.`);
+            shipPrices = {
+              priority: c.noPriority ? "" : q.prices.priority, priority_extra: c.noPriority ? "" : q.prices.priority_extra,
+              express: c.noExpress ? "" : q.prices.express, express_extra: c.noExpress ? "" : q.prices.express_extra,
+            };
+          }
+          for (let i = 0; i < open.length; i += CHUNK) {
+            const r = await api<CreateResp>("/ebay-batch/create", {
+              method: "POST",
+              body: {
+                product_id: p.id, store: mold.store, mold: { item_id: mold.item_id ?? null, copy_id: mold.copy_id ?? null },
+                mode: c.mode, base: c.base, show_mpn: showMpn, compat_note: c.note ?? "", model_ids: open.slice(i, i + CHUNK), selected: open, batch_id: batchRef.current,
+                ship_prices: shipPrices,
+              },
+            });
+            batchRef.current = r.batch_id;
+            setBatchId(r.batch_id);
+            row.created += r.created.length;
+            row.skipped += r.skipped.length;
+            row.empty += r.created.filter((x) => x.compat_rows === 0).length;
+            row.failed.push(...r.failed.map((f) => `${f.model}: ${f.error}`));
+            for (const w of r.warnings) if (!row.notes.includes(w)) row.notes.push(w);
+          }
+        }
+      } catch (e) {
+        row.error = errMsg(e);
+      }
+      rows.push(row);
+    }
+    setRest({ running: false, at: todo.length, total: todo.length, rows });
+  }
 
   useEffect(() => {
     if (reviewId || plans) return;
@@ -698,6 +765,43 @@ function Inner() {
   }
 
   if (reviewId) return <Review batchId={reviewId} />;
+  if (plans && mold && rest) {
+    const made = rest.rows.reduce((a, r) => a + r.created, 0);
+    const bad = rest.rows.filter((r) => r.error || r.failed.length > 0);
+    const empty = rest.rows.reduce((a, r) => a + r.empty, 0);
+    return (
+      <div className="space-y-3">
+        {rest.running ? (
+          <Notice>Making drafts for product {Math.min(rest.at + 1, rest.total)} of {rest.total}: {plans[plans.length - rest.total + rest.at]?.title}. {made} draft{made === 1 ? "" : "s"} made so far. Keep this page open.</Notice>
+        ) : (
+          <Notice kind={bad.length ? "error" : "success"}>
+            Done: {made} draft{made === 1 ? "" : "s"} made for {rest.rows.length} product{rest.rows.length === 1 ? "" : "s"}{bad.length ? `, ${bad.length} with problems` : ""}.
+            {empty > 0 ? ` ${empty} draft${empty === 1 ? " has" : "s have"} no compatibility rows. They are flagged in the review.` : ""}
+          </Notice>
+        )}
+        {rest.running && <button type="button" className={btn2Cls} onClick={() => { stopRef.current = true; }}>Stop after this product</button>}
+        <ul className="divide-y divide-gray-200 rounded border border-gray-200 text-sm">
+          {rest.rows.map((r) => (
+            <li key={r.title} className="space-y-0.5 px-3 py-2">
+              <div className="flex items-center gap-2">
+                <span className="min-w-0 flex-1">{r.title}</span>
+                {r.error || r.failed.length > 0 ? <Badge tone="amber">needs a look</Badge> : <Badge tone="green">{r.created} made</Badge>}
+              </div>
+              {r.error && <p className="text-xs text-red-600">{r.error}</p>}
+              {r.failed.map((f) => <p key={f} className="text-xs text-red-600">{f}</p>)}
+              {r.skipped > 0 && <p className="text-xs text-gray-500">{r.skipped} skipped (already have a draft).</p>}
+              {r.notes.map((nn) => <p key={nn} className="text-xs text-amber-700">{nn}</p>)}
+            </li>
+          ))}
+        </ul>
+        {!rest.running && (
+          <div className="flex gap-2">
+            <button type="button" className={btnCls} onClick={() => { setRest(null); setIdx(plans.length); }}>Review the drafts</button>
+          </div>
+        )}
+      </div>
+    );
+  }
   if (plans && mold) {
     if (idx >= plans.length) {
       return batchId ? <Review batchId={batchId} /> : (
@@ -712,10 +816,10 @@ function Inner() {
       <div className="space-y-3">
         {skipped.length > 0 && <Notice>{skippedText(skipped)}</Notice>}
         <BuildProduct key={plans[idx].id} plan={plans[idx]} index={idx} total={plans.length} mold={mold} showMpn={showMpn} ship={ship}
-          batchId={batchId} onBatch={setBatchId} onNext={() => setIdx(idx + 1)} onFinish={() => setIdx(plans.length)} carry={carry} onCarry={setCarry}
+          batchId={batchId} onBatch={(id) => { batchRef.current = id; setBatchId(id); }} onNext={() => setIdx(idx + 1)} onFinish={() => setIdx(plans.length)} carry={carry} onRunRest={(from, c) => void runRest(from, c)}
           onCancel={() => {
             if (batchId && !window.confirm("Stop here and go back to the start? Drafts already made are kept. You can delete them from the batch list on the first page.")) return;
-            setPlans(null); setIdx(0); setBatchId(null); setSkipped([]); setCarry(null);
+            setPlans(null); setIdx(0); setBatchId(null); batchRef.current = null; setSkipped([]); setCarry(null); setRest(null);
           }} />
       </div>
     );
@@ -724,7 +828,7 @@ function Inner() {
     // a product whose machines all have drafts already is skipped; delete those drafts and select it again to make them again
     const done = (x: Plan) => x.machines.length > 0 && x.machines.every((mm) => mm.draft_id !== null);
     setSkipped(p.filter(done).map((x) => x.title));
-    setPlans(p.filter((x) => !done(x))); setMold(m); setShowMpn(mpn); setShip(sh); setIdx(0); setBatchId(null); setCarry(null);
+    setPlans(p.filter((x) => !done(x))); setMold(m); setShowMpn(mpn); setShip(sh); setIdx(0); setBatchId(null); batchRef.current = null; setCarry(null); setRest(null);
   }} />;
 }
 
