@@ -154,34 +154,37 @@ def place_model(ours: str, ebay_models: list) -> Optional[Placement]:
         return None
     mine_tokens = _tokens(base)
     pool = _word_pool(mine_tokens)
-    best: Optional[tuple] = None                          # (score, is_prefix, model)
+    firsts = {mine_tokens[0]} | ({mine_tokens[0] + mine_tokens[1]} if len(mine_tokens) > 1 else set())   # the line name of the machine (MX Z -> MXZ)
+    best: Optional[tuple] = None                          # (starts like ours, length, is_prefix, model)
     for x in ebay_models:
         nx = nk(x)
-        if len(nx) < 3:
+        if len(nx) < 2 or (len(nx) == 2 and not (any(c.isdigit() for c in nx) and any(c.isalpha() for c in nx))):     # M6, F8 are real models
             continue
         cand = None
+        tx = _tokens(x)
         if len(mine) > len(nx) and mine.startswith(nx) and not (nx[-1].isdigit() and mine[len(nx)].isdigit()):   # GSX 6000 is not a GSX 600
-            cand = (len(nx), 1)
-        else:
-            tx = _tokens(x)
-            if tx and not nx.isdigit() and all(w in pool for w in tx):
-                keep = set(tx)
-                denom = sum(len(w) for w in mine_tokens if w not in _NOISE or w in keep) or len(mine)
-                if sum(len(w) for w in tx) / denom >= 0.5:
-                    cand = (len(nx), 0)
-        if cand and (best is None or cand > best[:2]):
-            best = (cand[0], cand[1], x)
+            cand = (1, len(nx), 1)
+        elif tx and not nx.isdigit() and all(w in pool for w in tx):
+            keep = set(tx)
+            denom = sum(len(w) for w in mine_tokens if w not in _NOISE or w in keep) or len(mine)
+            # an eBay model of two or more words that are all in our name is a sure sign (Indy 650 in 650 INDY Adventure); a single word
+            # has to cover half of what is left, so that "RMK" does not swallow every RMK
+            if len(tx) >= 2 or sum(len(w) for w in tx) / denom >= 0.5:
+                cand = (1 if firsts & set(tx) else 0, len(nx), 0)
+        if cand and (best is None or cand > best[:3]):
+            best = (*cand, x)
     if not best:
         return None
-    x = best[2]
-    trim = _trim_after_prefix(base, x) if best[1] else _trim_after_words(base, x)
+    x = best[3]
+    prefix = bool(best[2])
+    trim = _trim_after_prefix(base, x) if prefix else _trim_after_words(base, x)
     if nk(trim) == nk(x):                                  # nothing left but the model itself
         trim = ""
     subs = list(t.subs)
     if t.track and trim:                                   # eBay may carry the trim in the Submodel: "Escape IFS 146in"
         pre = [f"{trim} {c}" for c in ([f"{t.track}in {t.lug}"] if t.lug else []) + [f"{t.track}in"]]
         subs = pre + subs
-    return Placement(x, False, trim, t.track, t.lug, subs, "prefix" if best[1] else "words")
+    return Placement(x, False, trim, t.track, t.lug, subs, "prefix" if prefix else "words")
 
 
 def closest_models(ours: str, ebay_models: list, n: int = 4) -> list:
