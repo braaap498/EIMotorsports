@@ -128,14 +128,16 @@ export default function DuplicateModels({
   }
 
   return (
-    <div className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-black/40 p-4">
-      <div className="my-8 w-full max-w-5xl rounded-lg bg-white p-5 shadow-xl">
-        <div className="mb-3 flex items-center justify-between">
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 p-4">
+      {/* The window is never taller than the screen: the title and Close stay put and only the list scrolls (scrollbar always shown). */}
+      <div className="flex max-h-full w-full max-w-5xl flex-col rounded-lg bg-white shadow-xl">
+        <div className="flex shrink-0 items-center justify-between border-b border-gray-200 px-5 py-3">
           <h2 className="text-lg font-semibold">Duplicate models</h2>
-          <button type="button" onClick={onClose} className="text-2xl leading-none text-gray-500 hover:text-black" aria-label="Close">
-            ×
-          </button>
+          <div className="flex items-center gap-3">
+            <button type="button" className={btn2Cls} onClick={onClose}>Close</button>
+          </div>
         </div>
+        <div className="min-h-0 flex-1 overflow-y-scroll p-5">
         <p className="mb-4 text-sm text-gray-600">
           Models of the same make whose names look like the same machine. Pick the one to <b>keep</b>, tick the ones to fold into it, and
           merge. Years and every product&apos;s fitment move under the kept model. Use Edit to rename or fix a model first.
@@ -271,8 +273,6 @@ export default function DuplicateModels({
           {loading && shown.length === 0 && <p className="py-6 text-center text-sm text-gray-400">Checking the models…</p>}
         </div>
 
-        <div className="mt-5 flex justify-end border-t border-gray-200 pt-4">
-          <button type="button" className={btn2Cls} onClick={onClose}>Close</button>
         </div>
       </div>
     </div>
