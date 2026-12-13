@@ -532,9 +532,17 @@ def create(body: CreateIn, db: Session = Depends(get_db), user: AuthUser = Depen
             desc, found = swap_fit_line(description, line)
             notes = list(tnotes)
             if len(members) > 1:
-                extra = [f"{x['make']} {x['model']}" for x in others]
-                if primary or k:
-                    notes.append(f"Also covers {', '.join(extra)} (other track lengths of the same machine), named in the description.")
+                own = {_mnk(f"{x['make']} {x['model']}") for x in ([primary] if primary else [])}
+                extra = []
+                for x in others:
+                    nm = f"{x['make']} {x['model']}"
+                    if _mnk(nm) not in own:                        # a machine saved twice under the same name is named once
+                        own.add(_mnk(nm))
+                        extra.append(nm)
+                if not extra:
+                    pass
+                elif primary or k:
+                    notes.append(f"Also covers {', '.join(extra)} (the same machine with another track length or spelling), named in the description.")
                 else:
                     notes.append(f"One draft for {len(members)} machines that differ only by track length or lug height: {', '.join(extra)}. They are named in the description.")
             dup = seen_titles.get(" ".join(title.lower().split()))
