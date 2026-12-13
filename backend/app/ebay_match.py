@@ -118,6 +118,17 @@ def _trim_after_prefix(model: str, parent: str) -> str:
         if nk(model[i]):
             seen += 1
         i += 1
+    # The names are compared without spaces, so eBay's "GSX 550F" is a "prefix" of our "GSX 550 Fan" (GSX550F + AN). When the cut falls
+    # in the middle of one of our words and the consumed part of that word is shorter than eBay's last word, eBay's word was built from
+    # two of ours: the whole word we cut into ("Fan") is the trim, never "an".
+    if i < len(model) and nk(model[i]):
+        j = i
+        while j > 0 and not model[j - 1].isspace():
+            j -= 1
+        words = parent.split()
+        last = nk(words[-1]) if words else ""
+        if not nk(model[j:i]).endswith(last):
+            i = j
     return model[i:].strip(" -,/")
 
 
