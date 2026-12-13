@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, ApiError, errMsg } from "../../../lib/adminApi";
+import { api, ApiError, apiBeacon, errMsg } from "../../../lib/adminApi";
 import { Badge, Notice, Pager, btn2Cls, inputCls } from "../ui";
 import ClearableInput from "../ClearableInput";
 import { useAccess } from "../AdminAccess";
@@ -159,23 +159,71 @@ export default function OrderQueue({ active }: { active: boolean }) {
     return () => clearTimeout(t);
   }, [qInput, q]);
 
-  // While an order is open, tell the server every minute that it is still being worked on.
+  // Whether this screen has let go of the open order (the tab was left, the page hidden or closing). Nothing is sent as "still working" then.
+  const releasedRef = useRef(false);
+
+  // The name on an order means "someone is working inside it right now". Only an open order on a SHOWN tab and a VISIBLE page counts:
+  //  - the other inventory tabs are hidden, not closed, so leaving this tab with an order open lets go of it, and coming back takes it again;
+  //  - a page that is hidden for 30 seconds (phone locked, another app) lets go, and takes it again when shown;
+  //  - closing or reloading the page lets go at once (a closed browser that cannot is cleared by the 10 minute timeout).
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      releasedRef.current = false;
+      return;
+    }
     const body = { channel: open.channel, order_ref: open.order_ref };
+    let hiddenTimer: ReturnType<typeof setTimeout> | null = null;
+    const letGo = (closing: boolean) => {
+      if (releasedRef.current) return;
+      releasedRef.current = true;
+      if (closing) apiBeacon("/inventory/claims/release", body);
+      else void api("/inventory/claims/release", { method: "POST", body }).catch(() => new Promise((res) => setTimeout(res, 1500)).then(() => api("/inventory/claims/release", { method: "POST", body }))).catch(() => {});
+    };
+    const takeBack = () => {
+      if (!releasedRef.current) return;
+      api("/inventory/claims", { method: "POST", body: { ...body, take_over: false } })
+        .then(() => { releasedRef.current = false; setTakenBy(null); })
+        .catch((e) => {
+          if (e instanceof ApiError && e.status === 409) { releasedRef.current = false; setTakenBy("Someone else"); }
+        });
+    };
+    if (!active) {
+      letGo(false);
+      return;
+    }
+    takeBack();
+    const onVisible = () => {
+      if (document.visibilityState === "hidden") {
+        hiddenTimer = setTimeout(() => letGo(false), 30000);
+      } else {
+        if (hiddenTimer) clearTimeout(hiddenTimer);
+        hiddenTimer = null;
+        takeBack();
+      }
+    };
+    const onHide = () => letGo(true);
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("pagehide", onHide);
+    // every minute, tell the server the order is still being worked on
     const t = setInterval(() => {
+      if (releasedRef.current || document.visibilityState === "hidden") return;
       api<{ held: boolean; by: string | null }>("/inventory/claims/heartbeat", { method: "POST", body })
         .then((r) => setTakenBy(r.held ? null : r.by ?? "Someone else"))
         .catch(() => {});
     }, 60000);
-    return () => clearInterval(t);
-  }, [open]);
+    return () => {
+      clearInterval(t);
+      if (hiddenTimer) clearTimeout(hiddenTimer);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("pagehide", onHide);
+    };
+  }, [open, active]);
 
   // Leaving the page with an order open: let go of it (the 10 minute timeout covers a closed browser).
   useEffect(
     () => () => {
       const o = openRef.current;
-      if (o) void api("/inventory/claims/release", { method: "POST", body: { channel: o.channel, order_ref: o.order_ref } }).catch(() => {});
+      if (o) apiBeacon("/inventory/claims/release", { channel: o.channel, order_ref: o.order_ref });
     },
     []
   );

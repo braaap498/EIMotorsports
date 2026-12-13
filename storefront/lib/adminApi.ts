@@ -29,6 +29,24 @@ function detailText(detail: unknown, status: number): string {
   return `Request failed (${status})`;
 }
 
+// The newest sign-in token seen by api(), so apiBeacon can send a request while the page is closing (when nothing can be awaited).
+let lastToken: string | null = null;
+
+/** Fire-and-forget POST that still goes out when the page is closed, hidden or reloaded (keepalive). Uses the token api() saw last. */
+export function apiBeacon(path: string, body: unknown): void {
+  if (!lastToken) return;
+  try {
+    void fetch(`${API}/admin${path}`, {
+      method: "POST",
+      keepalive: true,
+      headers: { Authorization: `Bearer ${lastToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }).catch(() => {});
+  } catch {
+    /* nothing more can be done while the page is going away */
+  }
+}
+
 /** Call an /admin/... endpoint on the API as the signed-in user. */
 export async function api<T = unknown>(
   path: string,
@@ -37,6 +55,7 @@ export async function api<T = unknown>(
   const { data } = await getSupabase().auth.getSession();
   const token = data.session?.access_token;
   if (!token) throw new ApiError(401, "Not signed in");
+  lastToken = token;
 
   const res = await fetch(`${API}/admin${path}`, {
     method: opts.method ?? "GET",
