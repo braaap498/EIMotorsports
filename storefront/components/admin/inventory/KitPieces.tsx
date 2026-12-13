@@ -93,7 +93,10 @@ export default function KitPieceList({
           const ok = pieceDone(p, units, prog);
           const alts = p.stock.flatMap((x) => x.alternatives).filter((a, i, all) => all.findIndex((b) => b.product_id === a.product_id) === i);
           return (
-            <li key={p.kit_part_id} className="rounded border border-gray-100 p-2">
+            <li
+              key={p.kit_part_id}
+              className={`rounded border p-2 ${done ? "border-green-300 bg-green-100" : ok ? "border-orange-300 bg-orange-100" : "border-gray-100"}`}
+            >
               <div className="flex flex-wrap items-center gap-2">
                 {/* the number the kit's custom label is written with leads, so the piece matches the label above it */}
                 <span className="font-medium">{p.lead_number ?? p.part_number}</span>
@@ -104,7 +107,7 @@ export default function KitPieceList({
                   {p.stock.map((x) => x.sku).join(", ") || "no matching single-part product"}
                 </span>
                 <span className="ml-auto text-lg font-semibold">{s.got + s.altGot} / {need}</span>
-                {ok ? <Badge tone="green">{s.altGot > 0 ? (s.got > 0 ? "split" : "alternative") : s.manual ? "manual" : "scan"}</Badge> : <Badge tone="amber">{need - s.got - s.altGot} to go</Badge>}
+                {ok ? <Badge tone={done ? "green" : "orange"}>{s.altGot > 0 ? (s.got > 0 ? "split" : "alternative") : s.manual ? "manual" : "scan"}</Badge> : <Badge tone="amber">{need - s.got - s.altGot} to go</Badge>}
               </div>
               {s.alt && s.altGot > 0 && (
                 <div className="mt-1 text-xs text-gray-700">
