@@ -40,6 +40,8 @@ type Quote = {
   ground?: number; priority_cost?: number; express_cost?: number; item_price?: number | null; notes?: string[]; rates?: string;
   prices?: { priority: string; priority_extra: string; express: string; express_extra: string };
 };
+// What one product's settings carry to the products after it: how the title is made and which shipping choices were made (the prices are worked out again per product)
+type Carry = { mode: "custom" | "product"; base: string; useMold: boolean; noPriority: boolean; noExpress: boolean };
 type RateStatus = { loaded: boolean; label: string; loaded_at: string | null };
 const money = (n: number | null | undefined) => (n === null || n === undefined ? "" : `$${n.toFixed(2)}`);
 
@@ -167,7 +169,7 @@ function Choose({ onStart, batches, onDeleteBatch }: { onStart: (plans: Plan[], 
   const totalMachines = [...picked.values()].reduce((n, p) => n + p.machines, 0);
 
   return (
-    <div className="space-y-3">
+    <div className="flex min-h-[calc(100dvh-5rem)] flex-col gap-3">
       {batches.length > 0 && (
         <section>
           <h2 className="mb-1 text-sm font-semibold">Batches in progress</h2>
@@ -283,7 +285,7 @@ function Choose({ onStart, batches, onDeleteBatch }: { onStart: (plans: Plan[], 
         {ship.on && <RatesPanel />}
       </section>
 
-      <div className="sticky bottom-0 z-10 border-t border-gray-200 bg-white py-3">
+      <div className="sticky bottom-0 z-10 mt-auto border-t border-gray-200 bg-white py-3">
         <button type="button" className={btnCls} disabled={busy || picked.size === 0 || !mold} onClick={() => void start()}>
           {busy ? "Reading the machines…" : "Start with the first product"}
         </button>
@@ -295,14 +297,16 @@ function Choose({ onStart, batches, onDeleteBatch }: { onStart: (plans: Plan[], 
 /* ---------------------------------------------------- 2. one product */
 
 function BuildProduct({
-  plan, index, total, mold, showMpn, ship, batchId, onBatch, onNext, onFinish, onCancel,
+  plan, index, total, mold, showMpn, ship, batchId, onBatch, onNext, onFinish, onCancel, carry, onCarry,
 }: {
   plan: Plan; index: number; total: number; mold: Mold; showMpn: boolean; ship: Ship; batchId: string | null;
   onBatch: (id: string) => void; onNext: () => void; onFinish: () => void; onCancel: () => void;
+  carry: Carry | null; onCarry: (c: Carry) => void;
 }) {
   const open = plan.machines.filter((m) => m.draft_id === null);
-  const [mode, setMode] = useState<"custom" | "product">("custom");
-  const [base, setBase] = useState("");
+  const [mode, setMode] = useState<"custom" | "product">(carry?.mode ?? "custom");
+  const [base, setBase] = useState(carry?.base ?? "");
+  const [carried, setCarried] = useState(false);
   const [sel, setSel] = useState<Set<number>>(() => new Set(open.filter((m) => !m.maybe_listed).map((m) => m.model_id)));
   const [titles, setTitles] = useState<TitleRow[]>([]);
   const [tErr, setTErr] = useState("");
@@ -313,7 +317,7 @@ function BuildProduct({
   const bid = useRef<string | null>(batchId);
   const [quote, setQuote] = useState<Quote | null>(null);
   const [sp, setSp] = useState<ShipPrices>({ priority: "", priorityExtra: "", express: "", expressExtra: "" });
-  const [useMold, setUseMold] = useState(false);
+  const [useMold, setUseMold] = useState(carry?.useMold ?? false);
 
   // this product's own shipping numbers, from its weight and box size
   useEffect(() => {
@@ -324,7 +328,12 @@ function BuildProduct({
       .then((q) => {
         if (!live) return;
         setQuote(q);
-        if (q.ok && q.prices) setSp({ priority: q.prices.priority, priorityExtra: q.prices.priority_extra, express: q.prices.express, expressExtra: q.prices.express_extra });
+        if (q.ok && q.prices) {
+          setSp({
+            priority: carry?.noPriority ? "" : q.prices.priority, priorityExtra: carry?.noPriority ? "" : q.prices.priority_extra,
+            express: carry?.noExpress ? "" : q.prices.express, expressExtra: carry?.noExpress ? "" : q.prices.express_extra,
+          });
+        }
       })
       .catch((e) => { if (live) setQuote({ ok: false, reason: errMsg(e) }); });
     return () => { live = false; };
@@ -389,7 +398,7 @@ function BuildProduct({
   const canMake = !working && !finished && ids.length > 0 && (mode === "product" || base.trim().length > 0) && shipReady;
 
   return (
-    <div className="space-y-3">
+    <div className="flex min-h-[calc(100dvh-5rem)] flex-col gap-3">
       <div>
         <p className="text-xs text-gray-500">Product {index + 1} of {total}</p>
         <h2 className="text-lg font-semibold">{plan.title}</h2>
@@ -505,7 +514,7 @@ function BuildProduct({
         </div>
       )}
 
-      <div className="sticky bottom-0 z-10 flex flex-wrap gap-2 border-t border-gray-200 bg-white py-3">
+      <div className="sticky bottom-0 z-10 mt-auto flex flex-wrap gap-2 border-t border-gray-200 bg-white py-3">
         {!finished && <button type="button" className={btnCls} disabled={!canMake} onClick={() => void make()}>{working ? "Making…" : `Make drafts for ${ids.length} machine${ids.length === 1 ? "" : "s"}`}</button>}
         <button type="button" className={finished ? btnCls : btn2Cls} disabled={working} onClick={onNext}>
           {index + 1 < total ? (finished ? "Next product" : "Skip this product") : finished ? "Review the drafts" : "Skip and finish"}
@@ -513,6 +522,12 @@ function BuildProduct({
         {index + 1 < total && (
           <button type="button" className={btn2Cls} disabled={working} onClick={onFinish}>
             {finished ? "Finish here" : "Skip the rest and finish"}
+          </button>
+        )}
+        {index + 1 < total && (
+          <button type="button" className={btn2Cls} disabled={working || carried}
+            onClick={() => { onCarry({ mode, base, useMold, noPriority: quote?.ok === true && !useMold && sp.priority.trim() === "", noExpress: quote?.ok === true && !useMold && sp.express.trim() === "" }); setCarried(true); }}>
+            {carried ? "Applied to the remaining products" : "Use these settings for the remaining products"}
           </button>
         )}
         <button type="button" className={btn2Cls} disabled={working} onClick={onCancel}>Cancel all</button>
@@ -658,6 +673,7 @@ function Inner() {
   const [batchId, setBatchId] = useState<string | null>(null);
   const [batches, setBatches] = useState<BatchRow[]>([]);
   const [skipped, setSkipped] = useState<string[]>([]);
+  const [carry, setCarry] = useState<Carry | null>(null);
 
   useEffect(() => {
     if (reviewId || plans) return;
@@ -688,10 +704,10 @@ function Inner() {
       <div className="space-y-3">
         {skipped.length > 0 && <Notice>{skippedText(skipped)}</Notice>}
         <BuildProduct key={plans[idx].id} plan={plans[idx]} index={idx} total={plans.length} mold={mold} showMpn={showMpn} ship={ship}
-          batchId={batchId} onBatch={setBatchId} onNext={() => setIdx(idx + 1)} onFinish={() => setIdx(plans.length)}
+          batchId={batchId} onBatch={setBatchId} onNext={() => setIdx(idx + 1)} onFinish={() => setIdx(plans.length)} carry={carry} onCarry={setCarry}
           onCancel={() => {
             if (batchId && !window.confirm("Stop here and go back to the start? Drafts already made are kept. You can delete them from the batch list on the first page.")) return;
-            setPlans(null); setIdx(0); setBatchId(null); setSkipped([]);
+            setPlans(null); setIdx(0); setBatchId(null); setSkipped([]); setCarry(null);
           }} />
       </div>
     );
@@ -700,7 +716,7 @@ function Inner() {
     // a product whose machines all have drafts already is skipped; delete those drafts and select it again to make them again
     const done = (x: Plan) => x.machines.length > 0 && x.machines.every((mm) => mm.draft_id !== null);
     setSkipped(p.filter(done).map((x) => x.title));
-    setPlans(p.filter((x) => !done(x))); setMold(m); setShowMpn(mpn); setShip(sh); setIdx(0); setBatchId(null);
+    setPlans(p.filter((x) => !done(x))); setMold(m); setShowMpn(mpn); setShip(sh); setIdx(0); setBatchId(null); setCarry(null);
   }} />;
 }
 
