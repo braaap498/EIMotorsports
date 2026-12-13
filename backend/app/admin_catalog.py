@@ -346,20 +346,48 @@ def update_model(model_id: int, body: ModelUpdate, db: Session = Depends(get_db)
     return {"id": model_id, "updated": list(fields)}
 
 
-@router.post("/models/{model_id}/merge")
-def merge_model(model_id: int, body: MergeIn, db: Session = Depends(get_db)):
-    """Fold one model into another (e.g. an eBay-spelled duplicate)."""
-    src, dst = model_id, body.into_id
-    if src == dst:
-        raise HTTPException(400, "Cannot merge a model into itself")
-    found = db.execute(
-        text("select count(*) from vehicle_models where id in (:a, :b)"), {"a": src, "b": dst}
-    ).scalar()
-    if found != 2:
+def _opt_sql(db: Session, sql: str, params: dict, what: str) -> int:
+    """One update on a table that may not exist on every install. A failure is logged and never stops the merge."""
+    try:
+        with db.begin_nested():
+            return db.execute(text(sql), params).rowcount or 0
+    except Exception:
+        log.warning("model merge: skipped %s", what, exc_info=True)
+        return 0
+
+
+def _merge_one(db: Session, src: int, dst: int, remember_names: bool = False) -> dict:
+    """Fold model `src` into model `dst` and delete `src`. Does not commit (the caller does, so many merges share one refresh).
+
+    Everything that pointed at `src` ends up on `dst`: its years and, through them, every product's fitment; its submodels;
+    eBay name mappings, saved garages, research items and batch drafts. Where both models have the same year (and submodel),
+    the products of the `src` year are added to the `dst` year and the `src` year is removed."""
+    rows = {
+        r.id: r
+        for r in db.execute(
+            text("select id, make_id, name, vehicle_type_id, parent_model_id from vehicle_models where id in (:a, :b)"),
+            {"a": src, "b": dst},
+        )
+    }
+    if src == dst or len(rows) != 2:
         raise HTTPException(404, "Model not found")
+    s, d = rows[src], rows[dst]
+    if d.parent_model_id == src:
+        conflict(db, f'"{d.name}" is a submodel of "{s.name}". Merge in the other direction, or open it and change it first.')
     subs = db.execute(text("select count(*) from vehicle_models where parent_model_id = :s"), {"s": src}).scalar()
-    if subs:
-        conflict(db, f"This model has {subs} submodel(s) under it. Merge or delete those first, or merge this model's submodels one at a time.")
+    if subs and d.parent_model_id is not None:
+        conflict(db, f'"{s.name}" has {subs} submodel(s) and "{d.name}" is itself a submodel (submodels are one level deep). Keep a top-level model instead.')
+
+    products = db.execute(
+        text(
+            "select count(distinct pf.product_id) from product_fitment pf join vehicles v on v.id = pf.vehicle_id "
+            "where v.model_id = :s"
+        ),
+        {"s": src},
+    ).scalar() or 0
+
+    if subs:  # the submodels follow the model that is kept
+        db.execute(text("update vehicle_models set parent_model_id = :d where parent_model_id = :s"), {"d": dst, "s": src})
 
     # Source vehicles whose (year, submodel) already exists on the target.
     dupes = db.execute(
@@ -372,8 +400,7 @@ def merge_model(model_id: int, body: MergeIn, db: Session = Depends(get_db)):
         ),
         {"src": src, "dst": dst},
     ).all()
-
-    for d in dupes:
+    for dv in dupes:
         db.execute(
             text(
                 "insert into product_fitment (product_id, vehicle_id, notes, source) "
@@ -382,17 +409,176 @@ def merge_model(model_id: int, body: MergeIn, db: Session = Depends(get_db)):
                 "and not exists (select 1 from product_fitment x "
                 "                where x.product_id = pf.product_id and x.vehicle_id = :dv)"
             ),
-            {"sv": d.src_vehicle, "dv": d.dst_vehicle},
+            {"sv": dv.src_vehicle, "dv": dv.dst_vehicle},
         )
-        db.execute(text("delete from product_fitment where vehicle_id = :sv"), {"sv": d.src_vehicle})
-        db.execute(text("delete from vehicles where id = :sv"), {"sv": d.src_vehicle})
+        db.execute(text("delete from product_fitment where vehicle_id = :sv"), {"sv": dv.src_vehicle})
+        db.execute(text("delete from vehicles where id = :sv"), {"sv": dv.src_vehicle})
 
     moved = db.execute(
         text("update vehicles set model_id = :dst where model_id = :src"), {"src": src, "dst": dst}
     ).rowcount
-    db.execute(text("delete from vehicle_models where id = :src"), {"src": src})
+
+    # Other places that hold a model id. None of these may keep pointing at the model that is about to be deleted.
+    p = {"s": src, "d": dst}
+    _opt_sql(db, "update fitment_ebay_model_map set model_id = :d where model_id = :s", p, "eBay name map")
+    _opt_sql(db, "update fitment_proposal_items set model_id = :d where model_id = :s", p, "research items")
+    _opt_sql(
+        db,
+        "delete from customer_garage g where g.model_id = :s and exists "
+        "(select 1 from customer_garage x where x.user_id = g.user_id and x.model_id = :d and x.year = g.year)",
+        p,
+        "garage duplicates",
+    )
+    _opt_sql(db, "update customer_garage set model_id = :d where model_id = :s", p, "garage")
+    _opt_sql(
+        db,
+        "update ebay_listing_copies set data = jsonb_set(data, '{machine_model_id}', to_jsonb(cast(:d as bigint))) "
+        "where data->>'machine_model_id' = cast(:s as text)",
+        p,
+        "batch drafts (machine)",
+    )
+    _opt_sql(
+        db,
+        "update ebay_listing_copies c set data = jsonb_set(c.data, '{machine_model_ids}', ("
+        " select coalesce(jsonb_agg(distinct case when e.v = cast(:s as text) then cast(:d as bigint) else cast(e.v as bigint) end), cast('[]' as jsonb))"
+        " from jsonb_array_elements_text(c.data->'machine_model_ids') as e(v))) "
+        "where jsonb_typeof(c.data->'machine_model_ids') = 'array' "
+        "and exists (select 1 from jsonb_array_elements_text(c.data->'machine_model_ids') x where x = cast(:s as text))",
+        p,
+        "batch drafts (machines)",
+    )
+    if remember_names:  # so an eBay import that still says the old name lands on the kept model instead of making it again
+        _opt_sql(
+            db,
+            "insert into fitment_ebay_model_map (make_key, model_key, make_name, model_name, model_id, skip, create_new) "
+            "select fitment_key(mk.name), fitment_key(cast(:n as text)), mk.name, :n, :d, false, false "
+            "from vehicle_makes mk where mk.id = :mk "
+            "on conflict (make_key, model_key) do nothing",
+            {"n": s.name, "d": dst, "mk": s.make_id},
+            "old name",
+        )
+    if d.vehicle_type_id is None and s.vehicle_type_id is not None:
+        db.execute(text("update vehicle_models set vehicle_type_id = :t where id = :d"), {"t": s.vehicle_type_id, "d": dst})
+
+    try:
+        with db.begin_nested():
+            db.execute(text("delete from vehicle_models where id = :src"), {"src": src})
+    except IntegrityError:
+        conflict(db, f'Something else in the database still points at "{s.name}", so it could not be deleted. Nothing was changed.')
+    return {"merged": src, "name": s.name, "products": int(products), "years_combined": len(dupes), "years_moved": moved, "submodels_moved": int(subs)}
+
+
+@router.post("/models/{model_id}/merge")
+def merge_model(model_id: int, body: MergeIn, db: Session = Depends(get_db)):
+    """Fold one model into another (e.g. an eBay-spelled duplicate)."""
+    if model_id == body.into_id:
+        raise HTTPException(400, "Cannot merge a model into itself")
+    r = _merge_one(db, model_id, body.into_id)
     finish(db, refresh=True)
-    return {"merged_into": dst, "years_combined": len(dupes), "years_moved": moved}
+    return {"merged_into": body.into_id, "years_combined": r["years_combined"], "years_moved": r["years_moved"], "products_moved": r["products"]}
+
+
+class MergeManyIn(BaseModel):
+    into_id: int
+    from_ids: list[int] = Field(min_length=1, max_length=100)
+    remember_names: bool = True
+
+
+@router.post("/models/merge-many")
+def merge_many_models(body: MergeManyIn, db: Session = Depends(get_db)):
+    """Fold several models into the one to keep, in one go (all or nothing). Used by the duplicate finder."""
+    ids = list(dict.fromkeys(body.from_ids))
+    if body.into_id in ids:
+        raise HTTPException(400, "The model to keep cannot also be merged away")
+    found = db.execute(
+        text("select id, make_id from vehicle_models where id = any(cast(:ids as bigint[]))"),
+        {"ids": ids + [body.into_id]},
+    ).all()
+    if len(found) != len(ids) + 1:
+        raise HTTPException(404, "One of the models no longer exists. Reload the list and try again.")
+    if len({r.make_id for r in found}) != 1:
+        raise HTTPException(409, "These models belong to different makes, so they are not merged here.")
+    try:
+        results = [_merge_one(db, sid, body.into_id, body.remember_names) for sid in ids]
+    except HTTPException:
+        db.rollback()  # all or nothing
+        raise
+    finish(db, refresh=True)
+    return {
+        "merged_into": body.into_id,
+        "merged": len(results),
+        "products": sum(r["products"] for r in results),
+        "years_combined": sum(r["years_combined"] for r in results),
+        "years_moved": sum(r["years_moved"] for r in results),
+        "details": results,
+    }
+
+
+def _name_keys(name: str) -> tuple[str, str]:
+    """(strict, loose). Strict ignores case, spaces and punctuation. Loose also drops one letter stuck to a number,
+    so '550F Fan' and '550 Fan' meet. Loose matches are only suggestions."""
+    low = re.sub(r"[^a-z0-9]+", " ", (name or "").lower()).strip()
+    return low.replace(" ", ""), re.sub(r"(?<=\d)[a-z]\b", "", low).replace(" ", "")
+
+
+@router.get("/models/duplicates")
+def model_duplicates(db: Session = Depends(get_db)):
+    """Groups of models of the same make whose names look like the same machine. Read-only; nothing is changed here."""
+    rows = db.execute(
+        text(
+            """
+            select vm.id, vm.name, vm.slug, vm.make_id, mk.name as make,
+                   vm.vehicle_type_id, vt.slug as vehicle_type,
+                   vm.parent_model_id, vm.ebay_submodel, pmo.name as parent_name,
+                   coalesce(sc.n, 0) as submodels, yr.ymin as year_min, yr.ymax as year_max,
+                   coalesce(pc.n, 0) as products
+            from vehicle_models vm
+            join vehicle_makes mk on mk.id = vm.make_id
+            left join vehicle_types vt on vt.id = vm.vehicle_type_id
+            left join vehicle_models pmo on pmo.id = vm.parent_model_id
+            left join (select parent_model_id as id, count(*) as n from vehicle_models
+                        where parent_model_id is not null group by parent_model_id) sc on sc.id = vm.id
+            left join (select model_id, min(year) as ymin, max(year) as ymax from vehicles group by model_id) yr
+                   on yr.model_id = vm.id
+            left join (select v.model_id, count(distinct pf.product_id) as n
+                         from product_fitment pf join vehicles v on v.id = pf.vehicle_id
+                        group by v.model_id) pc on pc.model_id = vm.id
+            """
+        )
+    ).all()
+    buckets: dict[tuple[int, str], list] = {}
+    for r in rows:
+        strict, loose = _name_keys(r.name)
+        if loose:
+            buckets.setdefault((r.make_id, loose), []).append((r, strict))
+    groups = []
+    for (_, _loose), members in buckets.items():
+        if len(members) < 2:
+            continue
+        ids = {m[0].id for m in members}
+        # A model and its own submodel are meant to be separate rows, so they are not duplicates of each other.
+        members = [m for m in members if not (m[0].parent_model_id in ids)]
+        if len(members) < 2:
+            continue
+        same = len({m[1] for m in members}) == 1
+        ms = [dict(m[0]._mapping) for m in members]
+        ms.sort(key=lambda x: (-int(x["products"]), -(int(x["year_max"] or 0) - int(x["year_min"] or 0)), x["id"]))
+        groups.append(
+            {
+                "key": "-".join(str(i) for i in sorted(x["id"] for x in ms)),
+                "reason": "same" if same else "similar",
+                "note": (
+                    "Same name apart from capital letters, spaces or dashes."
+                    if same
+                    else "Names differ only by spacing, dashes or a letter stuck to a number (for example 550 and 550F)."
+                ),
+                "make": ms[0]["make"],
+                "keep_id": ms[0]["id"],
+                "models": ms,
+            }
+        )
+    groups.sort(key=lambda g: (g["reason"] != "same", g["make"], g["models"][0]["name"].lower()))
+    return {"total": len(groups), "groups": groups}
 
 
 @router.delete("/models/{model_id}", status_code=204)

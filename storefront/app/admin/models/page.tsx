@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, errMsg } from "../../../lib/adminApi";
 import ArrowBar from "../../../components/admin/ArrowBar";
 import ModelProductsModal from "../../../components/admin/ModelProductsModal";
+import DuplicateModels from "../../../components/admin/DuplicateModels";
 import { loadSaved, saveSaved } from "../../../lib/savedState";
 import { Badge, Field, Modal, Notice, Pager, btnCls, btn2Cls, dangerCls, inputCls } from "../../../components/admin/ui";
 
@@ -404,6 +405,8 @@ export default function ModelsPage() {
   const [data, setData] = useState<ModelsResp>({ total: 0, items: [] });
   const [editing, setEditing] = useState<ModelRow | null>(null);
   const [viewing, setViewing] = useState<ModelRow | null>(null); // the "Products" window
+  const [showDupes, setShowDupes] = useState(false); // the duplicate finder
+  const [dupRefresh, setDupRefresh] = useState(0); // goes up when Edit/Products changed something, so the finder reloads
   const [error, setError] = useState("");
   const [ready, setReady] = useState(false);
 
@@ -498,7 +501,10 @@ export default function ModelsPage() {
 
   return (
     <div className="space-y-6">
-      <h1 className="text-2xl font-semibold">Models &amp; years</h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-semibold">Models &amp; years</h1>
+        <button type="button" className={btn2Cls} onClick={() => setShowDupes(true)}>Find duplicate models</button>
+      </div>
       {error && <Notice kind="error">{error}</Notice>}
 
       <AddModel makes={makes} types={types} onDone={load} />
@@ -575,7 +581,23 @@ export default function ModelsPage() {
 
       <Pager total={data.total} limit={LIMIT} offset={offset} onChange={setOffset} />
 
-      {viewing && <ModelProductsModal model={viewing} onClose={() => setViewing(null)} onChanged={load} />}
+      {showDupes && (
+        <DuplicateModels
+          refreshKey={dupRefresh}
+          onClose={() => setShowDupes(false)}
+          onEdit={(m) => setEditing(m)}
+          onProducts={(m) => setViewing(m)}
+          onChanged={load}
+        />
+      )}
+
+      {viewing && (
+        <ModelProductsModal
+          model={viewing}
+          onClose={() => { setViewing(null); setDupRefresh((n) => n + 1); }}
+          onChanged={() => { load(); setDupRefresh((n) => n + 1); }}
+        />
+      )}
 
       {editing && (
         <EditModal
@@ -583,8 +605,8 @@ export default function ModelsPage() {
           model={editing}
           makes={makes}
           types={types}
-          onClose={() => setEditing(null)}
-          onChanged={load}
+          onClose={() => { setEditing(null); setDupRefresh((n) => n + 1); }}
+          onChanged={() => { load(); setDupRefresh((n) => n + 1); }}
           position={editPos >= 0 ? `${editPos + 1} of ${data.total}` : undefined}
           canUp={canUp}
           canDown={canDown}
