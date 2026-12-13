@@ -494,6 +494,7 @@ def create(body: CreateIn, db: Session = Depends(get_db), user: AuthUser = Depen
     from app.ebay_vocab import convert_with_ebay
 
     created, skipped, failed = [], [], []
+    no_fits_line = False
     # Machines eBay does not list by name (a trim like "GSX 600 Limited", a track length like "Summit 800 X 151") are folded into the draft
     # of the eBay model they start with (or whose words they contain): the compat rows only use what eBay lists, and the machines are named
     # in the description. Machines eBay cannot place at all share a draft when they differ only by track length or lug height.
@@ -545,7 +546,7 @@ def create(body: CreateIn, db: Session = Depends(get_db), user: AuthUser = Depen
                 desc = f"<p>{title}</p><div><b>Fits:</b> {line}</div>"
             elif not found:
                 desc = add_fit_line(description, line)
-                notes.append("The description had no Fits line, so one was added.")
+                no_fits_line = True
             # compat: a folded machine's rows are sent as the eBay model they were folded into, with its track length as the Submodel when eBay
             # lists it; a machine eBay cannot place is sent under its name without the track length (it may still match eBay's model that way)
             use_rows = []
@@ -597,7 +598,8 @@ def create(body: CreateIn, db: Session = Depends(get_db), user: AuthUser = Depen
             log.exception("batch draft failed for product %s, %s", body.product_id, name)
             msg = str(e.__cause__ or e)[:200]
             failed.append({"model": name, "error": msg + (f" {NO_TABLE}" if "ebay_listing_copies" in msg else "")})
-    warnings = ship_warn + ([] if price else ["The product has no price. Enter one on each draft."])
+    warnings = ship_warn + ([] if price else ["The product has no price. Enter one on each draft."]) \
+        + (["The model listing's description has no Fits line, so one was added to each draft."] if no_fits_line else [])
     return {"batch_id": batch_id, "created": created, "skipped": skipped, "failed": failed, "warnings": warnings}
 
 

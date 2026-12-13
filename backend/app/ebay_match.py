@@ -41,13 +41,10 @@ def _tidy(words: list) -> str:
 
 
 def sub_candidates(track: Optional[str], lug: Optional[str]) -> list:
+    """Submodel spellings to try for a track length. The lug height is NOT one of them: it goes in the description, not in the rows."""
     if not track:
         return []
-    out = []
-    if lug:
-        out += [f"{track} {lug}", f"{track}in {lug}"]
-    out += [f"{track}in", track]
-    return out
+    return [f"{track}in", track]
 
 
 def parse_track(model: str) -> Track:
@@ -63,8 +60,9 @@ def parse_track(model: str) -> Track:
         wc = w.strip(".,()")                                  # "(153)" is a track length too
         # from the third word on; or the second word when the first has a digit in it ("M7 153", "M8 153 Limited"), never "SX 150"
         early = i >= 2 or (i == 1 and any(c.isdigit() for c in words[0]))
-        if track is None and early and re.fullmatch(r"\d{3}", wc) and TRACK_MIN <= int(wc) <= TRACK_MAX:
-            track = wc
+        tm = re.fullmatch(r"(\d{3})(?:in|ln)?", wc, re.I)
+        if track is None and early and tm and TRACK_MIN <= int(tm.group(1)) <= TRACK_MAX:
+            track = tm.group(1)
             if i + 1 < len(words):
                 m = _LUG.match(words[i + 1])
                 # a lug height is written with "in" / a quote mark or with a decimal point: a bare 3 stays in the name
@@ -182,8 +180,7 @@ def place_model(ours: str, ebay_models: list) -> Optional[Placement]:
         trim = ""
     subs = list(t.subs)
     if t.track and trim:                                   # eBay may carry the trim in the Submodel: "Escape IFS 146in"
-        pre = [f"{trim} {c}" for c in ([f"{t.track}in {t.lug}"] if t.lug else []) + [f"{t.track}in"]]
-        subs = pre + subs
+        subs = [f"{trim} {t.track}in"] + subs
     return Placement(x, False, trim, t.track, t.lug, subs, "prefix" if prefix else "words")
 
 
