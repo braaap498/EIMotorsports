@@ -80,6 +80,44 @@ def _abbr_note(pairs: list[tuple[str, str]]) -> list[str]:
     return ["Shortened in the title: " + ", ".join(f"{a} to {b}" for a, b in pairs) + ". The description has it in full."]
 
 
+# Shortening the BASE words of a title (the part before the bar) when the title is still too long. Order: "Snowmobile" goes first, then
+# "Easy-Load" (and "Easy Load"), then the other words from the end. These words are never dropped: the product noun ("Cover") and the
+# tier word ("Economy", "Premium"), so two products that differ only by tier never end up with the same title. The first two
+# words (the brand) stay too.
+DROP_FIRST = (r"snowmobile", r"easy[- ]load")
+KEEP_WORDS = {"cover", "economy", "premium"}
+
+
+def _tidy_base(s: str) -> str:
+    s = re.sub(r"\s+[-\u2013\u2014]\s+[-\u2013\u2014]\s+", " - ", s)      # two dashes side by side
+    s = re.sub(r"^[\s\-\u2013\u2014,/]+|[\s\-\u2013\u2014,/]+$", "", s)    # a dash or comma left at either end
+    return " ".join(s.split())
+
+
+def shorter_bases(base: str):
+    """The base, then each shorter wording in the order above. Yields only wordings that are shorter than the one before."""
+    cur = " ".join((base or "").split())
+    yield cur
+    for pat in DROP_FIRST:
+        new = _tidy_base(re.sub(rf"\b{pat}\b", " ", cur, flags=re.I))
+        if new and new != cur:
+            cur = new
+            yield cur
+    words = cur.split()
+    while True:
+        # drop the last word that is not protected; a bare dash does not count as a word
+        # the first two words (the brand: "40 Below") are not dropped either
+        idx = next((i for i in range(len(words) - 1, 1, -1) if re.sub(r"[^\w]", "", words[i]).lower() not in KEEP_WORDS
+                    and re.sub(r"[^\w]", "", words[i])), None)
+        if idx is None:
+            return
+        words.pop(idx)
+        new = _tidy_base(" ".join(words))
+        words = new.split()
+        if new:
+            yield new
+
+
 def build_title(make: str, model: str, years, base: str, remove=(), limit: int = 80) -> tuple[str, list[str]]:
     """The title for one machine, and notes about anything that had to be left out or shortened.
 
@@ -109,22 +147,21 @@ def build_title(make: str, model: str, years, base: str, remove=(), limit: int =
                     t = _render(tmpl, make, mtxt, comp, yv)
                     if 0 < len(t) <= limit:
                         return t, _abbr_note(pairs)
-    # 2. still too long: shorten the words from the end (the range of years stays, the model is as short as it goes, the bar stays)
+    # 2. still too long: shorten the base (Snowmobile first, then Easy-Load, then other words from the end, never Cover or the tier word);
+    #    the range of years stays, the model is as short as it goes, the bar stays
     mtxt, pairs = mvs[-1]
     if not any(t in alts[-1] for t in TOKENS):
-        words = alts[-1].split()
-        while len(words) > 1:
-            words.pop()
-            w = " ".join(words).rstrip(" -,/")
+        for w in list(shorter_bases(alts[-1]))[1:]:
             t = _render(w + " | {make} {model} {years}", make, mtxt, "", with_years[-1])
             if len(t) <= limit:
                 return t, ["The part words were shortened to fit 80 characters."] + _abbr_note(pairs)
-    # 3. last resort, even one word and the range do not fit: the years go
+    # 3. last resort, even the shortest wording and the range do not fit: the years go (the wording is shortened again, as above)
     for alt in alts:
         templated = any(t in alt for t in TOKENS)
-        t = _render(alt if templated else alt + " | {make} {model}", make, mtxt, "", "")
-        if 0 < len(t) <= limit:
-            return t, (["The years did not fit in the title."] if list(years) else []) + _abbr_note(pairs)
+        for w in (shorter_bases(alt) if not templated else [alt]):
+            t = _render(w if templated else w + " | {make} {model}", make, mtxt, "", "")
+            if 0 < len(t) <= limit:
+                return t, (["The years did not fit in the title."] if list(years) else []) + _abbr_note(pairs)
     t = _render(alts[-1] if any(x in alts[-1] for x in TOKENS) else alts[-1] + " | {make} {model}", make, mtxt, "", "")
     cut = t[:limit]
     cut = (cut.rsplit(" ", 1)[0] if " " in cut[limit // 2:] else cut).rstrip(" -,/")

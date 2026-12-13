@@ -41,7 +41,7 @@ type Quote = {
   prices?: { priority: string; priority_extra: string; express: string; express_extra: string };
 };
 // What one product's settings carry to the products after it: how the title is made and which shipping choices were made (the prices are worked out again per product)
-type Carry = { mode: "custom" | "product"; base: string; useMold: boolean; noPriority: boolean; noExpress: boolean };
+type Carry = { mode: "custom" | "product"; base: string; useMold: boolean; noPriority: boolean; noExpress: boolean; note?: string };
 type RateStatus = { loaded: boolean; label: string; loaded_at: string | null };
 const money = (n: number | null | undefined) => (n === null || n === undefined ? "" : `$${n.toFixed(2)}`);
 
@@ -306,6 +306,7 @@ function BuildProduct({
   const open = plan.machines.filter((m) => m.draft_id === null);
   const [mode, setMode] = useState<"custom" | "product">(carry?.mode ?? "custom");
   const [base, setBase] = useState(carry?.base ?? "");
+  const [compatNote, setCompatNote] = useState(carry?.note ?? "");   // the Notes column of every compatibility row, e.g. "Extends to rear seat."
   const [carried, setCarried] = useState(false);
   const [sel, setSel] = useState<Set<number>>(() => new Set(open.filter((m) => !m.maybe_listed).map((m) => m.model_id)));
   const [titles, setTitles] = useState<TitleRow[]>([]);
@@ -366,7 +367,7 @@ function BuildProduct({
           method: "POST",
           body: {
             product_id: plan.id, store: mold.store, mold: { item_id: mold.item_id ?? null, copy_id: mold.copy_id ?? null },
-            mode, base, show_mpn: showMpn, model_ids: ids.slice(i, i + CHUNK), selected: ids, batch_id: bid.current,
+            mode, base, show_mpn: showMpn, compat_note: compatNote, model_ids: ids.slice(i, i + CHUNK), selected: ids, batch_id: bid.current,
             ship_prices: ship.on && !useMold ? { priority: sp.priority, priority_extra: sp.priorityExtra, express: sp.express, express_extra: sp.expressExtra } : null,
           },
         });
@@ -418,7 +419,7 @@ function BuildProduct({
               placeholder="Recoil Rewind Starter Pull Start Full Assembly | Recoil Rewind Starter Pull Start Assembly | ... Assy" />
             <p className="text-xs text-gray-500">
               Each title becomes: your words, a | bar, make, model, years. Separate alternatives with | (longest first): the years are kept and a shorter
-              wording is used when it won't fit 80 characters. Before any wording is shortened, trim words in the model are abbreviated in the title (Limited to Ltd, Sport to Spt, Adrenaline to Adr, Blizzard to Blz, Highmark to HM) and stay in full in the description. To control the order yourself use {"{make} {model} {compact} {years}"} (compact is the model without spaces, ZR580).
+              wording is used when it won't fit 80 characters. Before any wording is shortened, trim words in the model are abbreviated in the title (Limited to Ltd, Sport to Spt, Adrenaline to Adr, Blizzard to Blz, Highmark to HM) and stay in full in the description. Then your words are shortened in this order: "Snowmobile" first, then "Easy-Load", then other words from the end. The first two words, "Cover" and "Economy" / "Premium" are never dropped. To control the order yourself use {"{make} {model} {compact} {years}"} (compact is the model without spaces, ZR580).
             </p>
           </div>
         )}
@@ -434,9 +435,16 @@ function BuildProduct({
                 {t.notes.map((n) => <span key={n} className="ml-2 text-xs text-amber-700">{n}</span>)}
               </li>
             ))}
-            {sel.size > titles.length && <li className="pt-1 text-xs text-gray-500">…and {sel.size - titles.length} more like these.</li>}
+            {sel.size > titles.length && <li className="pt-1 text-xs text-gray-500">{sel.size} machines share these {titles.length} titles: track lengths and lug heights are not in the title and never make a draft of their own.</li>}
           </ul>
         )}
+      </section>
+
+      <section className="space-y-1">
+        <h3 className="text-sm font-semibold">Compatibility note (optional)</h3>
+        <input className={inputCls} value={compatNote} maxLength={500} onChange={(e) => setCompatNote(e.target.value)} disabled={working || finished}
+          placeholder="Extends to rear seat." />
+        <p className="text-xs text-gray-500">Goes in the Notes column of every compatibility row of this product's drafts, as other sellers' tables do. Leave empty for no note.</p>
       </section>
 
       <section className="space-y-2">
@@ -526,7 +534,7 @@ function BuildProduct({
         )}
         {index + 1 < total && (
           <button type="button" className={btn2Cls} disabled={working || carried}
-            onClick={() => { onCarry({ mode, base, useMold, noPriority: quote?.ok === true && !useMold && sp.priority.trim() === "", noExpress: quote?.ok === true && !useMold && sp.express.trim() === "" }); setCarried(true); }}>
+            onClick={() => { onCarry({ mode, base, note: compatNote, useMold, noPriority: quote?.ok === true && !useMold && sp.priority.trim() === "", noExpress: quote?.ok === true && !useMold && sp.express.trim() === "" }); setCarried(true); }}>
             {carried ? "Applied to the remaining products" : "Use these settings for the remaining products"}
           </button>
         )}

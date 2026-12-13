@@ -197,17 +197,24 @@ def _pick(options: list[str], wanted: list[str]) -> Optional[str]:
     return None
 
 
-def convert_with_ebay(db: Session, product_id: int, category_id: str, rows=None, names=None, vals=None, props=None) -> tuple[list[dict], list[str]]:
+def convert_with_ebay(db: Session, product_id: int, category_id: str, rows=None, names=None, vals=None, props=None, row_note: str = "") -> tuple[list[dict], list[str]]:
     """Our fitment as compatibility rows made only of values eBay lists for this category. Returns (rows, notes).
 
     Make and Model are matched with eBay's lists (the spellings the compat conversion mapped to our model first, then ours);
     Year must be one eBay lists for that make + model. A fitment row on a submodel (row.sub, with the parent's make and model) is
     sent as Submodel (or Trim, whichever the category has) under that model, when eBay lists it for that year; a part linked to
     the model itself is sent without one. Engine is not set. A model, year or submodel eBay does not list is left out and named
-    in the notes."""
+    in the notes.
+
+    A row may also carry `soft_sub`: Submodel spellings separated by | (a track length: "155 2.75in|155in 2.75in|155in|155"). It is
+    used only when EVERY such spelling for that model and year is a submodel eBay lists; otherwise the row goes out for the whole
+    model, as a row without one always did, and a note names the submodels eBay does list. `row_note` is put in the Notes column of
+    every row made (eBay's CompatibilityNotes, for example "Extends to rear seat.")."""
     from concurrent.futures import ThreadPoolExecutor
 
+    from app.ebay_match import closest_models
     from app.ebay_newdraft import MAX_COMPAT_ROWS, _ebay_names, _fitment_rows, _years_text
+    row_note = " ".join((row_note or "").split())
     rows = _fitment_rows(db, product_id) if rows is None else rows
     names = names or _ebay_names
     vals = vals or values
@@ -223,12 +230,15 @@ def convert_with_ebay(db: Session, product_id: int, category_id: str, rows=None,
         if r.year is None:
             no_year += 1
             continue
-        g = groups.setdefault((r.model_id, r.make, r.model), {"years": set(), "subs": {}, "plain": set()})
+        g = groups.setdefault((r.model_id, r.make, r.model), {"years": set(), "subs": {}, "plain": set(), "soft": {}})
         y = int(r.year)
         g["years"].add(y)
         sub = " ".join(str(getattr(r, "sub", None) or "").split())
+        soft = " ".join(str(getattr(r, "soft_sub", None) or "").split())
         if sub:
             g["subs"].setdefault(y, {}).setdefault(sub.lower(), sub)
+        elif soft:
+            g["soft"].setdefault(y, {}).setdefault(soft.lower(), soft)   # a track length: a submodel only if eBay has it
         else:
             g["plain"].add(y)  # a link on the model itself: it fits every submodel
     notes: list[str] = []
@@ -249,7 +259,9 @@ def convert_with_ebay(db: Session, product_id: int, category_id: str, rows=None,
         models = vals(category_id, model_name, {make_name: ebay_make})
         ebay_model = _pick(models, [mo for m, mo in cands if nk(m) == nk(ebay_make)] + [model])
         if not ebay_model:
-            notes.append(f"{make} {model}: eBay has no model with that name under {ebay_make}, so it was left out.")
+            near = closest_models(model, models)
+            hint = f" Closest eBay names: {', '.join(near)}." if near else " eBay has no model under that make with a similar name."
+            notes.append(f"{make} {model}: eBay has no model with that name under {ebay_make}, so it was left out.{hint}")
             continue
         todo.append((make, model, years, ebay_make, ebay_model, g))
     # pass 2: the years eBay lists for each model, several at a time (answers are cached for hours)
@@ -272,7 +284,7 @@ def convert_with_ebay(db: Session, product_id: int, category_id: str, rows=None,
                 continue
             g = t[5]
             for y in sorted(t[2]):
-                if str(y) in ok_years and y not in g["plain"] and g["subs"].get(y):
+                if str(y) in ok_years and y not in g["plain"] and (g["subs"].get(y) or g["soft"].get(y)):
                     asks.append((t[3], t[4], y))
 
     def sub_list(a):
@@ -294,8 +306,40 @@ def convert_with_ebay(db: Session, product_id: int, category_id: str, rows=None,
         keep = sorted(y for y in years if str(y) in ok_years)
         missing = sorted(y for y in years if str(y) not in ok_years)
         lost_subs: dict[str, list[int]] = {}
+        soft_failed: dict[str, list[int]] = {}
+        soft_listed: list[str] = []
         for y in keep:
             wanted = {} if y in g["plain"] else g["subs"].get(y, {})
+            softs = {} if (y in g["plain"] or wanted) else g["soft"].get(y, {})
+            if softs and sub_props:
+                found_s: dict[tuple, None] = {}
+                for k, disp in softs.items():
+                    hit = None
+                    for prop, avail in sub_lists.get((ebay_make, ebay_model, y), {}).items():
+                        if isinstance(avail, Exception):
+                            continue
+                        v = _pick(avail, disp.split("|"))
+                        if v:
+                            hit = (prop, v)
+                            break
+                    if hit:
+                        found_s[hit] = None
+                if found_s and len(found_s) == len(softs):       # every track length is a submodel eBay lists for that year
+                    for prop, v in found_s:
+                        pairs = [[make_name, ebay_make], [model_name, ebay_model], [prop, v], [year_name, str(y)]]
+                        key = tuple(map(tuple, pairs))
+                        if key not in seen:
+                            seen.add(key)
+                            out.append({"pairs": pairs, "notes": row_note})
+                    continue
+                for disp in softs.values():
+                    soft_failed.setdefault(disp.split("|")[-1] + "in", []).append(y)
+                if not soft_listed:
+                    for prop, avail in sub_lists.get((ebay_make, ebay_model, y), {}).items():
+                        if not isinstance(avail, Exception):
+                            soft_listed = list(avail)
+                            break
+                # not every track length is in eBay's list: the row goes out for the whole model, as below
             if wanted and sub_props:
                 found: dict[tuple, None] = {}
                 for k, disp in wanted.items():
@@ -316,17 +360,21 @@ def convert_with_ebay(db: Session, product_id: int, category_id: str, rows=None,
                     key = tuple(map(tuple, pairs))
                     if key not in seen:
                         seen.add(key)
-                        out.append({"pairs": pairs, "notes": ""})
+                        out.append({"pairs": pairs, "notes": row_note})
                 continue
             pairs = [[make_name, ebay_make], [model_name, ebay_model], [year_name, str(y)]]
             key = tuple(map(tuple, pairs))
             if key not in seen:
                 seen.add(key)
-                out.append({"pairs": pairs, "notes": ""})
+                out.append({"pairs": pairs, "notes": row_note})
         if missing:
             have = sorted(int(y) for y in ok_years if str(y).isdigit())
             listed = f"eBay lists {_years_text(have)} for it." if have else "eBay lists no years for it."
             notes.append(f"{make} {model}: {_years_text(missing)} {'is' if len(missing) == 1 else 'are'} not in eBay's list for {ebay_make} {ebay_model}, so left out. {listed}")
+        if soft_failed:
+            tracks = ", ".join(sorted(soft_failed))
+            shown = ", ".join(soft_listed[:12]) + (" ..." if len(soft_listed) > 12 else "") if soft_listed else "none"
+            notes.append(f"{make} {model}: eBay does not list the submodel for track length {tracks} under {ebay_make} {ebay_model}, so those rows are for the whole model. eBay's submodels there: {shown}.")
         for disp, ys in sorted(lost_subs.items()):
             notes.append(f"{make} {model} {disp}: eBay does not list this submodel for {_years_text(ys)}, so left out.")
     if len(out) > MAX_COMPAT_ROWS:

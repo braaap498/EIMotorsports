@@ -1,0 +1,174 @@
+"""
+Matching one of OUR machine names to eBay's model names. No database and no app imports, so it can be tested alone.
+
+Our names carry things eBay keeps elsewhere, and eBay words the model differently:
+
+  ours: "850 RMK KHAOS Matryx 155 2.75in."        eBay: Model "RMK KHAOS MATRYX 850", Submodel "155in"
+  ours: "Patriot 9R SwitchBack Assault 146 - X"    eBay: Model "...", Submodel "146in"
+
+  * A TRACK LENGTH (121-174, from the third word on) and the LUG HEIGHT that follows it ("2.75in.", "3in") are not part of the model:
+    eBay lists them as the Submodel ("146in", "155in", "163 3in", "165 2.75in"). parse_track() takes them out of the name.
+  * eBay may put the words in another order ("850 RMK KHAOS" is "RMK KHAOS MATRYX 850" there). place_model() finds the eBay model
+    whose words are ALL in our name, in any order (MX Z = MXZ), as well as the older "our name starts with eBay's name" rule.
+  * When nothing fits, closest_models() names the eBay models that share the most with ours, so a naming mismatch can be told
+    from data eBay really does not have.
+"""
+import difflib
+import re
+from typing import NamedTuple, Optional
+
+TRACK_MIN, TRACK_MAX = 121, 174           # 120 is an engine size (Polaris 120 XC SP), not a track
+_LUG = re.compile(r"^(\d(?:\.\d{1,2})?)\s*(in|\")?\.?$", re.I)
+
+
+def nk(s: str) -> str:
+    """Compare names without caring about case, spaces, dashes or dots (the same rule as ebay_vocab.nk)."""
+    return re.sub(r"[^A-Z0-9]", "", (s or "").upper())
+
+
+class Track(NamedTuple):
+    base: str                  # the name without its track length and lug height
+    track: Optional[str]       # "155"
+    lug: Optional[str]         # "2.75in"
+    subs: list                 # eBay Submodel spellings to try, most specific first: ["155 2.75in", "155in 2.75in", "155in", "155"]
+
+
+def _tidy(words: list) -> str:
+    s = " ".join(words)
+    s = re.sub(r"(?:\s+[-–—/,]+)+\s*$", "", s)           # a dash left at the end
+    s = re.sub(r"\s+[-–—]\s+[-–—]\s+", " - ", s)          # two dashes left side by side
+    return " ".join(s.split())
+
+
+def sub_candidates(track: Optional[str], lug: Optional[str]) -> list:
+    if not track:
+        return []
+    out = []
+    if lug:
+        out += [f"{track} {lug}", f"{track}in {lug}"]
+    out += [f"{track}in", track]
+    return out
+
+
+def parse_track(model: str) -> Track:
+    """Take the track length and lug height out of one of our model names.
+    "850 RMK KHAOS AXYS 155 2.75in." -> base "850 RMK KHAOS AXYS", track "155", lug "2.75in"."""
+    words = " ".join(str(model or "").split()).split(" ")
+    words = [w for w in words if w]
+    keep: list = []
+    track = lug = None
+    i = 0
+    while i < len(words):
+        w = words[i]
+        wc = w.strip(".,")
+        if track is None and i >= 2 and re.fullmatch(r"\d{3}", wc) and TRACK_MIN <= int(wc) <= TRACK_MAX:
+            track = wc
+            if i + 1 < len(words):
+                m = _LUG.match(words[i + 1])
+                # a lug height is written with "in" / a quote mark or with a decimal point: a bare 3 stays in the name
+                if m and 1 <= float(m.group(1)) <= 3.5 and (m.group(2) or "." in m.group(1)):
+                    lug = f"{m.group(1)}in"
+                    i += 1
+            i += 1
+            continue
+        keep.append(w)
+        i += 1
+    return Track(_tidy(keep), track, lug, sub_candidates(track, lug))
+
+
+class Placement(NamedTuple):
+    model: str                 # eBay's spelling of the model
+    exact: bool                # kept for callers that expect it: always False here (a name eBay lists exactly is found elsewhere)
+    trim: str                  # what is left of our name after eBay's model, without track length or lug height ("AXYS", "Limited")
+    track: Optional[str]
+    lug: Optional[str]
+    subs: list                 # Submodel spellings to try for the track length
+    how: str                   # "prefix" (our name starts with eBay's) or "words" (all eBay's words are in ours, any order)
+
+
+def _tokens(name: str) -> list:
+    return [t for t in (nk(w) for w in name.split()) if t]
+
+
+def _word_pool(tokens: list) -> set:
+    """Our words, and every pair of neighbours joined (MX + Z = MXZ)."""
+    return set(tokens) | {a + b for a, b in zip(tokens, tokens[1:])}
+
+
+def _trim_after_prefix(model: str, parent: str) -> str:
+    need, seen, i = len(nk(parent)), 0, 0
+    while i < len(model) and seen < need:
+        if nk(model[i]):
+            seen += 1
+        i += 1
+    return model[i:].strip(" -,/")
+
+
+def _trim_after_words(base: str, ebay_model: str) -> str:
+    need = _tokens(ebay_model)
+    words = base.split()
+    used = [False] * len(words)
+    for t in need:
+        for i, w in enumerate(words):
+            if not used[i] and nk(w) == t:
+                used[i] = True
+                break
+        else:                                              # the word was made from two of ours (MX + Z = MXZ)
+            for i in range(len(words) - 1):
+                if not used[i] and not used[i + 1] and nk(words[i]) + nk(words[i + 1]) == t:
+                    used[i] = used[i + 1] = True
+                    break
+    return _tidy([w for w, u in zip(words, used) if not u]).strip(" -,/")
+
+
+def place_model(ours: str, ebay_models: list) -> Optional[Placement]:
+    """The eBay model that our machine belongs under, or None. Needs more than a lucky overlap: the eBay model must be made of words
+    that are all in our name, and cover at least 60% of it (so a short eBay model such as "RMK" does not swallow every RMK)."""
+    t = parse_track(ours)
+    base = t.base
+    mine = nk(base)
+    if not mine:
+        return None
+    pool = _word_pool(_tokens(base))
+    best: Optional[tuple] = None                          # (score, is_prefix, model)
+    for x in ebay_models:
+        nx = nk(x)
+        if len(nx) < 3:
+            continue
+        cand = None
+        if len(mine) > len(nx) and mine.startswith(nx) and not (nx[-1].isdigit() and mine[len(nx)].isdigit()):   # GSX 6000 is not a GSX 600
+            cand = (len(nx), 1)
+        else:
+            tx = _tokens(x)
+            if tx and not nx.isdigit() and all(w in pool for w in tx) and len(nx) / len(mine) >= 0.6:
+                cand = (len(nx), 0)
+        if cand and (best is None or cand > best[:2]):
+            best = (cand[0], cand[1], x)
+    if not best:
+        return None
+    x = best[2]
+    trim = _trim_after_prefix(base, x) if best[1] else _trim_after_words(base, x)
+    if nk(trim) == nk(x):                                  # nothing left but the model itself
+        trim = ""
+    return Placement(x, False, trim, t.track, t.lug, t.subs, "prefix" if best[1] else "words")
+
+
+def closest_models(ours: str, ebay_models: list, n: int = 4) -> list:
+    """The eBay model names that share the most words with ours (best first). For notes only."""
+    base = parse_track(ours).base
+    mine = _tokens(base)
+    if not mine:
+        return []
+    mine_pool = _word_pool(mine)
+    scored = []
+    for x in ebay_models:
+        tx = _tokens(x)
+        if not tx:
+            continue
+        hits = sum(1 for w in tx if w in mine_pool)        # eBay's words that are in our name (MX + Z counts as MXZ)
+        score = hits / (len(tx) + len(mine) - hits)
+        if hits == 0:
+            score = difflib.SequenceMatcher(None, nk(base), nk(x)).ratio() * 0.5
+        scored.append((score, x))
+    scored.sort(key=lambda s: (-s[0], len(s[1]), s[1].lower()))
+    return [x for sc, x in scored[:n] if sc >= 0.15]
