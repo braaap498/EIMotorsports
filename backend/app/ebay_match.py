@@ -88,12 +88,29 @@ class Placement(NamedTuple):
     how: str                   # "prefix" (our name starts with eBay's) or "words" (all eBay's words are in ours, any order)
 
 
+_NOISE = {"ETEC", "4TEC", "HO", "ACE", "LE", "SE", "EFI", "CFI", "SDI", "ES", "LTD", "LIMITED", "EDITION"}   # engine and trim words eBay leaves out of a model name
+_ETEC = re.compile(r"^[E4]-TEC$", re.I)
+_EDITION = re.compile(r"\b(?:Ltd|Limited)\.?\s+Edition(?:\s+\d+)?\b\.?", re.I)           # "Limited Edition 275": a run of the same machine, not a model of its own
+
+
+def _parts(name: str) -> list:
+    """[(word_index, text, normalised)] for each piece of a name. A dash or slash splits a word (PRO-RMK = PRO + RMK), except in E-TEC / 4-TEC."""
+    out = []
+    for wi, w in enumerate(name.split()):
+        pieces = [w] if _ETEC.match(w) else [p for p in re.split(r"[-/]", w) if p]
+        for p in pieces:
+            n = nk(p)
+            if n:
+                out.append((wi, p, n))
+    return out
+
+
 def _tokens(name: str) -> list:
-    return [t for t in (nk(w) for w in name.split()) if t]
+    return [n for _, _, n in _parts(name)]
 
 
 def _word_pool(tokens: list) -> set:
-    """Our words, and every pair of neighbours joined (MX + Z = MXZ)."""
+    """Our words, and every pair of neighbours joined (MX + Z = MXZ, M + 10 = M10)."""
     return set(tokens) | {a + b for a, b in zip(tokens, tokens[1:])}
 
 
@@ -107,31 +124,36 @@ def _trim_after_prefix(model: str, parent: str) -> str:
 
 
 def _trim_after_words(base: str, ebay_model: str) -> str:
-    need = _tokens(ebay_model)
-    words = base.split()
-    used = [False] * len(words)
-    for t in need:
-        for i, w in enumerate(words):
-            if not used[i] and nk(w) == t:
+    parts = _parts(base)
+    used = [False] * len(parts)
+    for t in _tokens(ebay_model):
+        for i, (_, _, n) in enumerate(parts):
+            if not used[i] and n == t:
                 used[i] = True
                 break
         else:                                              # the word was made from two of ours (MX + Z = MXZ)
-            for i in range(len(words) - 1):
-                if not used[i] and not used[i + 1] and nk(words[i]) + nk(words[i + 1]) == t:
+            for i in range(len(parts) - 1):
+                if not used[i] and not used[i + 1] and parts[i][2] + parts[i + 1][2] == t:
                     used[i] = used[i + 1] = True
                     break
-    return _tidy([w for w, u in zip(words, used) if not u]).strip(" -,/")
+    left: dict = {}
+    for (wi, text_, _), u in zip(parts, used):
+        if not u:
+            left.setdefault(wi, []).append(text_)
+    return _tidy(["-".join(v) for _, v in sorted(left.items())]).strip(" -,/")
 
 
 def place_model(ours: str, ebay_models: list) -> Optional[Placement]:
-    """The eBay model that our machine belongs under, or None. Needs more than a lucky overlap: the eBay model must be made of words
-    that are all in our name, and cover at least 60% of it (so a short eBay model such as "RMK" does not swallow every RMK)."""
+    """The eBay model that our machine belongs under, or None. The eBay model must be made of words that are all in our name (any order,
+    dashes ignored: PRO-RMK = PRO RMK) and cover at least half of our name, not counting engine and trim words such as E-TEC, HO, ACE, LE
+    (so a short eBay model such as \"RMK\" does not swallow every RMK, but \"Renegade 600\" can take \"Renegade Adrenaline E-TEC 600 HO\")."""
     t = parse_track(ours)
-    base = t.base
+    base = _tidy(_EDITION.sub(" ", t.base).split())       # "Limited Edition 275" never makes a draft of its own
     mine = nk(base)
     if not mine:
         return None
-    pool = _word_pool(_tokens(base))
+    mine_tokens = _tokens(base)
+    pool = _word_pool(mine_tokens)
     best: Optional[tuple] = None                          # (score, is_prefix, model)
     for x in ebay_models:
         nx = nk(x)
@@ -142,8 +164,11 @@ def place_model(ours: str, ebay_models: list) -> Optional[Placement]:
             cand = (len(nx), 1)
         else:
             tx = _tokens(x)
-            if tx and not nx.isdigit() and all(w in pool for w in tx) and len(nx) / len(mine) >= 0.6:
-                cand = (len(nx), 0)
+            if tx and not nx.isdigit() and all(w in pool for w in tx):
+                keep = set(tx)
+                denom = sum(len(w) for w in mine_tokens if w not in _NOISE or w in keep) or len(mine)
+                if sum(len(w) for w in tx) / denom >= 0.5:
+                    cand = (len(nx), 0)
         if cand and (best is None or cand > best[:2]):
             best = (cand[0], cand[1], x)
     if not best:
@@ -152,7 +177,11 @@ def place_model(ours: str, ebay_models: list) -> Optional[Placement]:
     trim = _trim_after_prefix(base, x) if best[1] else _trim_after_words(base, x)
     if nk(trim) == nk(x):                                  # nothing left but the model itself
         trim = ""
-    return Placement(x, False, trim, t.track, t.lug, t.subs, "prefix" if best[1] else "words")
+    subs = list(t.subs)
+    if t.track and trim:                                   # eBay may carry the trim in the Submodel: "Escape IFS 146in"
+        pre = [f"{trim} {c}" for c in ([f"{t.track}in {t.lug}"] if t.lug else []) + [f"{t.track}in"]]
+        subs = pre + subs
+    return Placement(x, False, trim, t.track, t.lug, subs, "prefix" if best[1] else "words")
 
 
 def closest_models(ours: str, ebay_models: list, n: int = 4) -> list:

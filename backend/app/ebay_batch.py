@@ -539,7 +539,7 @@ def create(body: CreateIn, db: Session = Depends(get_db), user: AuthUser = Depen
             dup = seen_titles.get(" ".join(title.lower().split()))
             if dup:
                 notes.append(f"Same title as draft #{dup} in this batch. Check it is not the same listing twice.")
-            if k and not k[2]:
+            if k and not k[2] and _mnk(f"{make} {model}") != _mnk(f"{k[0]} {k[1]}"):      # say nothing when the name is the same
                 notes.append(f"eBay's list has no entry for {make} {model}, so the compatibility rows are for {k[0]} {k[1]}.")
             if not description:
                 desc = f"<p>{title}</p><div><b>Fits:</b> {line}</div>"
