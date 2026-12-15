@@ -480,9 +480,10 @@ def create(body: CreateIn, db: Session = Depends(get_db), user: AuthUser = Depen
                                {"p": body.product_id}).scalar())
     base, remove = _title_base(type("P", (), {"title": j.get("title"), "mpn": j.get("manufacturer_part_number")}), body.mode, body.base, body.show_mpn)
     batch_id = body.batch_id or uuid.uuid4().hex[:12]
-    seen_titles: dict[str, int] = {}               # titles of this batch's drafts: two products with the same title are a duplicate-listing risk
-    try:
-        for r in db.execute(text("select id, data->>'title' as t from ebay_listing_copies where data->>'batch_id' = :b and status = 'draft'"), {"b": batch_id}).all():
+    seen_titles: dict[str, int] = {}               # titles of THIS PRODUCT's drafts in this batch: the same title twice is a duplicate listing
+    try:                                           # (two products fitting the same machine make the same title on purpose, so other products do not count)
+        for r in db.execute(text("select id, data->>'title' as t from ebay_listing_copies where data->>'batch_id' = :b and product_id = :p and status = 'draft'"),
+                            {"b": batch_id, "p": body.product_id}).all():
             if r.t:
                 seen_titles[" ".join(r.t.lower().split())] = int(r.id)
     except Exception:
@@ -547,7 +548,7 @@ def create(body: CreateIn, db: Session = Depends(get_db), user: AuthUser = Depen
                     notes.append(f"One draft for {len(members)} machines that differ only by track length or lug height: {', '.join(extra)}. They are named in the description.")
             dup = seen_titles.get(" ".join(title.lower().split()))
             if dup:
-                notes.append(f"Same title as draft #{dup} in this batch. Check it is not the same listing twice.")
+                notes.append(f"Same title as draft #{dup} for this product in this batch. Check it is not the same listing twice.")
             if k and not k[2] and _mnk(f"{make} {model}") != _mnk(f"{k[0]} {k[1]}"):      # say nothing when the name is the same
                 notes.append(f"eBay's list has no entry for {make} {model}, so the compatibility rows are for {k[0]} {k[1]}.")
             if not description:

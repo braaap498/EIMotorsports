@@ -4,7 +4,7 @@ Title and description text for the batch eBay drafts (see ebay_batch.py). No dat
 Title: one title per machine (make + model) of a product, built from a "base" the person types for that product, or from the
 product's own title. The base is wrapped as   {base} | {make} {model} {years}   unless it holds one of the tokens
 {make} {model} {compact} {years}, in which case it is used as the whole title. It is always cut to eBay's 80 characters:
-the years are always shown as ranges (a year left out of the middle breaks the range), then trim words are abbreviated (Limited to Ltd, Sport to Spt; the description keeps them in full), then the words of the base are shortened from the end; the bar always stays; the years are only dropped when even one word and the range do not fit. the machine is never cut. No compact model ("ZR580" for "ZR 580") is
+the years are always shown as ranges (a year left out of the middle breaks the range), then trim words are abbreviated (Limited to Ltd, Sport to Spt; the description keeps them in full), then the words of the base are shortened from the end; the bar always stays; the years are only dropped when even one word and the range do not fit. the machine is only cut as a last resort, at the end of its name, after the base is as short as it goes and the years are gone (the note says what is missing). No compact model ("ZR580" for "ZR 580") is
 added to the end on its own, so every title ends the same way; it is only used where a base holds the {compact} token.
 
 Description: the product's description with the machine line ("Fits:" or "Fitment:") replaced by this machine's line.
@@ -81,11 +81,15 @@ def _abbr_note(pairs: list[tuple[str, str]]) -> list[str]:
 
 
 # Shortening the BASE words of a title (the part before the bar) when the title is still too long. Order: "Snowmobile" goes first, then
-# "Easy-Load" (and "Easy Load"), then the other words from the end. These words are never dropped: the product noun ("Cover") and the
-# tier word ("Economy", "Premium"), so two products that differ only by tier never end up with the same title. The first two
-# words (the brand) stay too.
-DROP_FIRST = (r"snowmobile", r"easy[- ]load")
-KEEP_WORDS = {"cover", "economy", "premium"}
+# the other words from the end. These words are never dropped: the product noun ("Cover"), the tier word ("Economy", "Premium") and
+# "Easy-Load" (written "Easy-Load" or "Easy Load"), which tells a Premium Easy-Load cover from a plain Premium one, so two products
+# that differ only by tier or by Easy-Load never end up with the same title. The first two words (the brand) stay too.
+DROP_FIRST = (r"snowmobile",)
+EASY_LOAD = r"easy[- ]load"
+KEEP_WORDS = {"cover", "economy", "premium", "easyload", "easy", "load"}
+_EASY_WORDS = {"easyload", "easy", "load"}
+# Only as a last resort, when the machine's whole name will not fit beside it (and the years are already gone), "Easy-Load" is
+# dropped too (shorter_bases(..., drop_easy=True)): the whole machine name matters more than that one word.
 
 
 def _tidy_base(s: str) -> str:
@@ -94,11 +98,13 @@ def _tidy_base(s: str) -> str:
     return " ".join(s.split())
 
 
-def shorter_bases(base: str):
-    """The base, then each shorter wording in the order above. Yields only wordings that are shorter than the one before."""
+def shorter_bases(base: str, drop_easy: bool = False):
+    """The base, then each shorter wording in the order above. Yields only wordings that are shorter than the one before.
+    drop_easy: also let "Easy-Load" go (right after "Snowmobile"); never used until nothing else fits."""
     cur = " ".join((base or "").split())
     yield cur
-    for pat in DROP_FIRST:
+    keep = KEEP_WORDS - _EASY_WORDS if drop_easy else KEEP_WORDS
+    for pat in DROP_FIRST + ((EASY_LOAD,) if drop_easy else ()):
         new = _tidy_base(re.sub(rf"\b{pat}\b", " ", cur, flags=re.I))
         if new and new != cur:
             cur = new
@@ -107,7 +113,7 @@ def shorter_bases(base: str):
     while True:
         # drop the last word that is not protected; a bare dash does not count as a word
         # the first two words (the brand: "40 Below") are not dropped either
-        idx = next((i for i in range(len(words) - 1, 1, -1) if re.sub(r"[^\w]", "", words[i]).lower() not in KEEP_WORDS
+        idx = next((i for i in range(len(words) - 1, 1, -1) if re.sub(r"[^\w]", "", words[i]).lower() not in keep
                     and re.sub(r"[^\w]", "", words[i])), None)
         if idx is None:
             return
@@ -162,6 +168,32 @@ def build_title(make: str, model: str, years, base: str, remove=(), limit: int =
             t = _render(w if templated else w + " | {make} {model}", make, mtxt, "", "")
             if 0 < len(t) <= limit:
                 return t, (["The years did not fit in the title."] if list(years) else []) + _abbr_note(pairs)
+    # 3b. still nothing: let "Easy-Load" go as well (with the years if they fit that way, else without), so the whole machine name stays
+    for alt in alts:
+        if any(t in alt for t in TOKENS) or not re.search(EASY_LOAD, alt, re.I):
+            continue
+        for yv in (with_years[-1], ""):
+            for w in list(shorter_bases(alt, drop_easy=True))[1:]:
+                if re.search(EASY_LOAD, w, re.I):
+                    continue                                   # only wordings that really lost it
+                t = _render(w + " | {make} {model}" + (" {years}" if yv else ""), make, mtxt, "", yv)
+                if 0 < len(t) <= limit:
+                    return t, ["Easy-Load was left out of the title so the whole machine name fits."] + ([] if yv or not list(years) else ["The years did not fit in the title."]) + _abbr_note(pairs)
+    # 4. nothing fits, not even the shortest wording without the years. The base is shortened as far as it goes and then the END of the
+    #    machine's name is cut at a word boundary (the base is never what gets chopped), and the note says what is missing.
+    if not any(x in alts[-1] for x in TOKENS):
+        shortest = list(shorter_bases(alts[-1], drop_easy=True))[-1]
+        prefix = f"{shortest} | {make} "
+        room = limit - len(prefix)
+        words, kept = mtxt.split(), []
+        for w in words:
+            if len(" ".join(kept + [w])) <= room:
+                kept.append(w)
+            else:
+                break
+        if kept:
+            left_out = " ".join(words[len(kept):])
+            return _render(prefix + " ".join(kept), make, mtxt, "", ""), [f"The title was cut to 80 characters: \"{left_out}\" is not in it (the description names the whole machine)."] + _abbr_note(pairs)
     t = _render(alts[-1] if any(x in alts[-1] for x in TOKENS) else alts[-1] + " | {make} {model}", make, mtxt, "", "")
     cut = t[:limit]
     cut = (cut.rsplit(" ", 1)[0] if " " in cut[limit // 2:] else cut).rstrip(" -,/")
