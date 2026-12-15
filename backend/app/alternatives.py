@@ -137,6 +137,29 @@ def validate_substitutions(db: Session, kit_id: int, subs: dict, units: int = 1)
             raise HTTPException(400, f"Not enough free stock of alternative {row.sku_display if row else alt} (some is set aside for other orders) to use it for this pick.")
 
 
+def validate_single_swap(db: Session, orig_id: int, alt_id: int, units: int) -> None:
+    """Raises 400 unless alt_id is an approved 1-for-1 alternative of the ORDERED single part orig_id and has enough FREE stock (on hand minus
+    set aside) to cover `units` of it. Pieces are converted like a kit swap (units x pieces per unit of the original / pieces per unit of the
+    alternative, rounded up). Kits do not use this: their pieces are swapped one by one (validate_substitutions)."""
+    if orig_id == alt_id:
+        raise HTTPException(400, "A part can't be its own alternative.")
+    for pid in (orig_id, alt_id):
+        if not _is_single(db, pid):
+            raise HTTPException(400, "Alternatives are for single parts here. A kit swaps its pieces one by one.")
+    row = db.execute(
+        text("select qty_ratio from part_alternatives where (product_a = :a and product_b = :b) or (product_a = :b and product_b = :a)"),
+        {"a": orig_id, "b": alt_id},
+    ).first()
+    if not row:
+        raise HTTPException(400, "That part is not an approved alternative for the part on the order.")
+    if abs(float(row.qty_ratio) - 1.0) > 1e-9:
+        raise HTTPException(400, "That alternative is not a 1-for-1 swap, so it can't be used.")
+    need = max(1, -(-int(units) * _piece_qty(db, orig_id) // max(_piece_qty(db, alt_id), 1)))
+    r = db.execute(text(f"select sku_display, {available_sql('p')} as q from products p where p.id = :i"), {"i": alt_id}).first()
+    if not r or r.q < need:
+        raise HTTPException(400, f"Not enough free stock of alternative {r.sku_display if r else alt_id} (some is set aside for other orders) to use it for this pick.")
+
+
 @router.get("")
 @needs("inventory.ship")
 def list_for_product(product_id: int = Query(...), db: Session = Depends(get_db)):

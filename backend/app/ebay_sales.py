@@ -56,7 +56,7 @@ from app import order_activity
 from app.database import _session_factory, get_db
 from app.images import thumb_url
 from app.ebay_edit import NS, _ensure_zero_table, _failed, _first_message, _read_item, _trading
-from app.stock import available_sql, lock_products, take_kit_components
+from app.stock import alt_share, available_sql, lock_products, take_alternative_units, take_kit_components
 
 log = logging.getLogger(__name__)
 
@@ -1213,7 +1213,7 @@ def feed_analytics(db: Session, store: str, order_pks: Optional[list] = None) ->
 # --------------------------------------------------------------------------
 # scanning a part out for an eBay order (called from the Ship screen)
 # --------------------------------------------------------------------------
-def _take_line(db: Session, line, pid: int, take: int, email: str, ref: str, subs: Optional[dict] = None) -> None:
+def _take_line(db: Session, line, pid: int, take: int, email: str, ref: str, subs: Optional[dict] = None, alt: Optional[dict] = None) -> None:
     lock_products(db, [pid])
     res = db.execute(
         text("select id, quantity from stock_reservations where ebay_order_line_id = :l and status = 'reserved' for update"),
@@ -1222,14 +1222,24 @@ def _take_line(db: Session, line, pid: int, take: int, email: str, ref: str, sub
     if not res:
         return
     take = min(take, res.quantity)
+    # units of this part filled from its approved alternative: the stock comes off the alternative, the original's shelf count is left alone
+    from_alt = alt_share(alt, take)
+    alt_tid = None
+    if from_alt:
+        _n, alt_tid = take_alternative_units(db, pid, alt["alt"], from_alt, ref, email)
     before = db.execute(text("select coalesce(quantity_on_hand, 0) from products where id = :id"), {"id": pid}).scalar()
-    after = db.execute(
+    after = before if take - from_alt <= 0 else db.execute(
         text(
             "update products set quantity_on_hand = greatest(0, coalesce(quantity_on_hand, 0) - :t), updated_at = now() "
             "where id = :id returning quantity_on_hand"
         ),
-        {"t": take, "id": pid},
+        {"t": take - from_alt, "id": pid},
     ).scalar()
+    if after == before and alt_tid and line.sales_transaction_id:
+        db.execute(
+            text("update sales_transactions set inventory_transaction_id = coalesce(inventory_transaction_id, :t) where id = :s"),
+            {"t": alt_tid, "s": line.sales_transaction_id},
+        )
     if after != before:
         lower_hold_marks(db, pid)
         tid = db.execute(
@@ -1276,7 +1286,7 @@ def take_stock_for_reference(db: Session, reference: str, merged: dict, email: s
             ).scalar()
             take = min(left, int(res_qty))
             if take > 0:
-                _take_line(db, ln, pid, take, email, ln.ebay_order_id, m.get("subs"))
+                _take_line(db, ln, pid, take, email, ln.ebay_order_id, m.get("subs"), m.get("alt"))
                 left -= take
                 touched.append(ln.id)
     return touched

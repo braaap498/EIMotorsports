@@ -82,7 +82,7 @@ from app.images import thumb_url
 from app import alternatives, amazon_sales
 from app.ebay_sales import _ensure_tracking_cols, lower_hold_marks, queue_stock_push, take_stock_for_reference
 from app.skus import PLACEHOLDER_SKU, shelf_code_for
-from app.stock import available_sql, lock_products, reserved_paid_sql, set_aside_sql, take_kit_components
+from app.stock import alt_share, available_sql, lock_products, reserved_paid_sql, set_aside_sql, take_alternative_units, take_kit_components
 
 # No prefix for "/admin": main.py mounts this inside admin_router. require_route_access makes
 # every route admin-only unless it carries a @needs(...) marker.
@@ -185,8 +185,15 @@ def _merge_lines(lines: list) -> dict[int, dict]:
     """Same product scanned on several lines becomes one line."""
     merged: dict[int, dict] = {}
     for l in lines:
-        m = merged.setdefault(l.product_id, {"qty": 0, "barcode_id": l.barcode_id, "manual": False, "subs": {}})
+        m = merged.setdefault(l.product_id, {"qty": 0, "barcode_id": l.barcode_id, "manual": False, "subs": {}, "alt": None})
         m["qty"] += l.quantity
+        alt_id = getattr(l, "alt_product_id", None)
+        if alt_id:  # a single part filled from an approved alternative: alt_units of this line's units come off it (empty = all of them)
+            n = getattr(l, "alt_units", None) or l.quantity
+            if m["alt"] and m["alt"]["alt"] != alt_id:
+                raise HTTPException(400, "Use one alternative per part.")
+            m["alt"] = {"alt": alt_id, "units": (m["alt"]["units"] if m["alt"] else 0) + n}
+            m["alt_total"] = m["alt"]["units"]  # kept for the activity log: "units" is used up while the stock is taken
         m["manual"] = m["manual"] or bool(getattr(l, "manual", False))
         for sub in getattr(l, "substitutions", None) or []:
             cur = m["subs"].get(sub.kit_part_id)
@@ -509,6 +516,8 @@ class LineIn(BaseModel):
     barcode_id: Optional[int] = None
     manual: bool = False                                        # picked by hand (e.g. damaged barcode), not scanned
     substitutions: list[SubIn] = Field(default_factory=list, max_length=50)  # kit pieces replaced by an alternative
+    alt_product_id: Optional[int] = None                        # a SINGLE part on the order filled from this approved alternative instead...
+    alt_units: Optional[int] = Field(None, ge=1, le=MAX_QTY)    # ...for this many of the line's units (empty = all of them; the rest come off the ordered part)
 
 
 class ReceiveIn(BaseModel):
@@ -2153,15 +2162,18 @@ def _take_stock_for_pick(db: Session, order, merged: dict[int, dict], user: Auth
         take = min(merged[pid]["qty"], res.quantity) if res else 0
         if take <= 0:
             continue
+        from_alt = alt_share(merged[pid].get("alt"), take)  # units of this part that come off its approved alternative instead
+        if from_alt:
+            take_alternative_units(db, pid, merged[pid]["alt"]["alt"], from_alt, order.order_number, user.email)
         before = db.execute(
             text("select coalesce(quantity_on_hand, 0) from products where id = :id"), {"id": pid}
         ).scalar()
-        after = db.execute(
+        after = before if take - from_alt <= 0 else db.execute(
             text(
                 "update products set quantity_on_hand = greatest(0, coalesce(quantity_on_hand, 0) - :t), "
                 "updated_at = now() where id = :id returning quantity_on_hand"
             ),
-            {"t": take, "id": pid},
+            {"t": take - from_alt, "id": pid},
         ).scalar()
         if after != before:
             db.execute(
@@ -2241,6 +2253,24 @@ def ship(body: ShipIn, db: Session = Depends(get_db), user: AuthUser = Depends(c
         elif not (body.reference or "").strip():
             raise HTTPException(400, "Enter the eBay (or other) order number so this shipment can be traced.")
 
+        # A single part filled from an approved alternative: checked before any stock moves, for every source.
+        for pid, m in merged.items():
+            if m.get("alt"):
+                if m.get("subs"):
+                    db.rollback()
+                    raise HTTPException(400, "A part can't use both kit-piece swaps and a single-part alternative.")
+                if m["alt"]["units"] > m["qty"]:
+                    db.rollback()
+                    raise HTTPException(400, "More units use the alternative than this pick has.")
+                if order is not None and not order.reserved_stock:
+                    db.rollback()
+                    raise HTTPException(409, f"Order {order.order_number} had its stock taken when it was paid, so an alternative can't be swapped in at pick time.")
+                try:
+                    alternatives.validate_single_swap(db, pid, m["alt"]["alt"], m["alt"]["units"])
+                except HTTPException:
+                    db.rollback()
+                    raise
+
         # Swapped kit pieces are checked for EVERY source (website, eBay, Amazon, other) BEFORE any stock moves,
         # because take_kit_components never raises and would otherwise skip a bad swap silently.
         for pid, m in merged.items():
@@ -2288,6 +2318,8 @@ def ship(body: ShipIn, db: Session = Depends(get_db), user: AuthUser = Depends(c
         for pid, m in merged.items():
             if m.get("subs"):
                 extras.append(f"alternative used for {len(m['subs'])} piece(s) of product {pid}")
+            if m.get("alt"):
+                extras.append(f"product {pid}: {m['alt_total']} unit(s) filled from alternative product {m['alt']['alt']}")
             if m.get("manual"):
                 extras.append(f"product {pid} picked manually")
         if extras:

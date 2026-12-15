@@ -311,6 +311,75 @@ def take_kit_components(db: Session, kit_id: int, units: int, ref: str, by: str,
     return touched
 
 
+def alt_share(spec: dict | None, take: int) -> int:
+    """How many of `take` units of an ordered SINGLE part come off its approved alternative. `spec` = {"alt": product id, "units": n} from the
+    pick line; n is used up across order lines, so a swap is never applied twice. 0 when the line has no swap."""
+    if not spec or int(take) <= 0:
+        return 0
+    n = max(0, min(int(spec.get("units") or 0), int(take)))
+    spec["units"] = int(spec.get("units") or 0) - n
+    return n
+
+
+def take_alternative_units(db: Session, orig_id: int, alt_id: int, units: int, ref: str, by: str) -> tuple[int, int | None]:
+    """A single-part sale line was filled from an approved ALTERNATIVE: `units` of the ORDERED part (orig_id) are covered by alt_id, so the
+    stock comes off the alternative (logged as "alternative used for ...") and the original's shelf count is left alone. The pieces are
+    converted like a kit swap: units x pieces per unit of the original / pieces per unit of the alternative, rounded up. The caller validates
+    first (alternatives.validate_single_swap). Raises 400 for a pair that is not approved. Does not commit.
+    Returns (alternative units taken, id of the inventory transaction that logged it or None)."""
+    ok = db.execute(
+        text("select 1 from part_alternatives where (product_a = :a and product_b = :b) or (product_a = :b and product_b = :a)"),
+        {"a": orig_id, "b": alt_id},
+    ).first()
+    if not ok:
+        raise HTTPException(400, "That part is not an approved alternative for the part on the order.")
+    per_sql = "select max(greatest(coalesce(quantity, 1), 1)) from product_kit_parts where product_id = :p"
+    per_o = int(db.execute(text(per_sql), {"p": orig_id}).scalar() or 1)
+    per_a = int(db.execute(text(per_sql), {"p": alt_id}).scalar() or 1)
+    need = max(1, -(-int(units) * per_o // max(per_a, 1)))
+    orig_sku = db.execute(text("select sku_display from products where id = :p"), {"p": orig_id}).scalar() or f"#{orig_id}"
+    locked = lock_products(db, [alt_id])
+    before = int(locked[alt_id].quantity_on_hand or 0) if alt_id in locked else 0
+    take = min(need, max(before, 0))
+    if take <= 0:
+        return 0, None
+    after = db.execute(
+        text("update products set quantity_on_hand = greatest(0, coalesce(quantity_on_hand, 0) - :t), updated_at = now() where id = :id returning quantity_on_hand"),
+        {"t": take, "id": alt_id},
+    ).scalar()
+    tid = None
+    if after != before:
+        tid = db.execute(
+            text(
+                "insert into inventory_transactions (product_id, transaction_type, quantity_change, reference, legacy_created_by) "
+                "values (:p, 'Adjustment', :d, :ref, :by) returning id"
+            ),
+            {"p": alt_id, "d": after - before, "ref": f"Alternative used for {orig_sku}, picked for order {ref}", "by": by},
+        ).scalar()
+        try:
+            from app.ebay_sales import lower_hold_marks  # late import: ebay_sales imports this module
+
+            lower_hold_marks(db, alt_id)
+        except Exception:
+            pass
+    # the alternative's stock went down and the original's set-aside went down: both listings must show what is left
+    try:
+        from app.ebay_sales import queue_stock_push
+
+        queue_stock_push(db, sorted({int(orig_id), int(alt_id)}))
+    except Exception:
+        log.exception("could not queue eBay quantity updates after an alternative was used")
+    try:
+        from app.amazon_listings import enqueue_product as amazon_enqueue
+
+        for pid in sorted({int(orig_id), int(alt_id)}):
+            with db.begin_nested():
+                amazon_enqueue(db, pid)
+    except Exception:
+        log.exception("could not queue Amazon quantity updates after an alternative was used")
+    return take, tid
+
+
 def place_holds(db: Session, order_id: int, wanted: dict[int, int]) -> None:
     """Set parts aside for a customer who is about to pay. Raises 409 if any is no longer available.
 

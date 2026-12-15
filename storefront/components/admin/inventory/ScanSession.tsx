@@ -10,6 +10,7 @@ import EbayDropShip from "./EbayDropShip";
 import { beep, lookupCode, newId, useLines, type Prod } from "./shared";
 import ManualPick from "./ManualPick";
 import { ProductThumb } from "../EbayOrderActions";
+import SingleAltPanel, { altLineFields, loadSingleAlts, scanIntoSingleAlt, type SingleAltProg, type SingleAlts } from "./SingleAlt";
 import KitPieceList, { kitDone, kitHasManual, kitSubs, loadKitParts, pieceNeed, scanIntoKit, type KitParts, type KitProg } from "./KitPieces";
 
 type ShipItem = { product_id: number; sku: string; custom_label?: string | null; title: string; units: number; is_kit: boolean; thumb?: string | null; bin_location?: string | null };
@@ -18,7 +19,7 @@ type Flash = { kind: "success" | "error" | "info"; text: string };
 
 /** What is saved on the server while an eBay / Amazon order is being picked (inventory/pick-progress). */
 type SavedLine = { product: Prod; qty: number; barcodeId: number | null };
-type SavedScans = { lines: SavedLine[]; kitProg: Record<string, KitProg>; manualPids: Record<string, boolean> };
+type SavedScans = { lines: SavedLine[]; kitProg: Record<string, KitProg>; manualPids: Record<string, boolean>; altUse?: SingleAltProg };
 type SavedProgress = { data: SavedScans; done: number; total: number; by: string | null; at: string; mine: boolean };
 
 /**
@@ -56,9 +57,14 @@ export default function ScanSession({
   const [kitParts, setKitParts] = useState<KitParts>({});
   const [kitProg, setKitProg] = useState<Record<number, KitProg>>({});
   const [manualPids, setManualPids] = useState<Record<number, boolean>>({});
+  // a single part (not a kit) filled from an approved alternative: by the ORDERED part's id. singleAlts = the approved alternatives of each.
+  const [altUse, setAltUse] = useState<SingleAltProg>({});
+  const [singleAlts, setSingleAlts] = useState<SingleAlts>({});
+  const altUnits = (pid: number) => altUse[pid]?.units ?? 0;
+  const altList = Object.entries(altUse).filter(([, u]) => u.units > 0);
   const kitItems = shipItems.filter((i) => (kitParts[i.product_id]?.length ?? 0) > 0);
   const doneKits = kitItems.filter((i) => kitDone(kitParts[i.product_id], i.units, kitProg[i.product_id] ?? {}));
-  const units = lineUnits + doneKits.reduce((n, i) => n + i.units, 0);
+  const units = lineUnits + doneKits.reduce((n, i) => n + i.units, 0) + altList.reduce((n, [, u]) => n + u.units, 0);
   const [batchId, setBatchId] = useState(newId);
   const [perScan, setPerScan] = useState(1);
   const [keepQty, setKeepQty] = useState(false);
@@ -94,9 +100,13 @@ export default function ScanSession({
       const kits = r.items.filter((i) => i.is_kit);
       const rows = await Promise.all(kits.map((i) => loadKitParts(i.product_id).then((parts) => [i.product_id, parts] as const).catch(() => [i.product_id, []] as const)));
       setKitParts(Object.fromEntries(rows.filter(([, parts]) => parts.length > 0)));
+      const singles = r.items.filter((i) => !i.is_kit);
+      const alts = await Promise.all(singles.map((i) => loadSingleAlts(i.product_id).then((a) => [i.product_id, a] as const).catch(() => [i.product_id, []] as const)));
+      setSingleAlts(Object.fromEntries(alts));
     } catch {
       setShipItems([]); // an order number we don't know: plain scanning, as before
       setKitParts({});
+      setSingleAlts({});
     }
     setShipReadyFor(ref.trim());
   }, []);
@@ -116,6 +126,7 @@ export default function ScanSession({
   useEffect(() => {
     if (receive) return;
     setKitProg({}); // a different order number: the kit progress belongs to the old one
+    setAltUse({});
     const t = setTimeout(() => void loadShipLines(reference), 400);
     return () => clearTimeout(t);
   }, [receive, reference, loadShipLines]);
@@ -143,6 +154,20 @@ export default function ScanSession({
         if (!keepQty) setPerScan(1);
         return true;
       }
+      // an approved ALTERNATIVE of a single part on this order was scanned: it counts toward that part
+      const altHit = scanIntoSingleAlt(shipItems.filter((i) => !isKitItem(i)), singleAlts, altUse, qtyOf, product.id, n);
+      if (altHit && "error" in altHit) {
+        beep(false);
+        setFlash({ kind: "error", text: altHit.error });
+        return false;
+      }
+      if (altHit) {
+        setAltUse(altHit.prog);
+        beep(true);
+        setFlash({ kind: "success", text: altHit.text });
+        if (!keepQty) setPerScan(1);
+        return true;
+      }
     }
     if (strict && !receive) {
       if (shipItems.length === 0) {
@@ -156,9 +181,9 @@ export default function ScanSession({
         return false;
       }
       const have = lines.find((l) => l.product.id === product.id)?.qty ?? 0;
-      if (have + n > item.units) {
+      if (have + altUnits(item.product_id) + n > item.units) {
         beep(false);
-        setFlash({ kind: "error", text: `This order needs only ${item.units} of ${item.sku}, and ${have} ${have === 1 ? "is" : "are"} already scanned.` });
+        setFlash({ kind: "error", text: `This order needs only ${item.units} of ${item.sku}, and ${have + altUnits(item.product_id)} ${have + altUnits(item.product_id) === 1 ? "is" : "are"} already scanned.` });
         return false;
       }
     }
@@ -196,7 +221,7 @@ export default function ScanSession({
   const qtyOf = (pid: number) => lines.find((l) => l.product.id === pid)?.qty ?? 0;
   const isKitItem = (i: ShipItem) => (kitParts[i.product_id]?.length ?? 0) > 0;
   const itemDone = (i: ShipItem) =>
-    isKitItem(i) ? kitDone(kitParts[i.product_id], i.units, kitProg[i.product_id] ?? {}) : qtyOf(i.product_id) === i.units;
+    isKitItem(i) ? kitDone(kitParts[i.product_id], i.units, kitProg[i.product_id] ?? {}) : qtyOf(i.product_id) + altUnits(i.product_id) === i.units;
   const doneCount = shipItems.filter(itemDone).length;
   const offOrder = lines.some((l) => !shipItems.some((i) => i.product_id === l.product.id));
   const orderComplete = shipItems.length > 0 && doneCount === shipItems.length && !offOrder;
@@ -217,7 +242,7 @@ export default function ScanSession({
         }
       } else {
         t += i.units;
-        d += Math.min(i.units, qtyOf(i.product_id));
+        d += Math.min(i.units, qtyOf(i.product_id) + altUnits(i.product_id));
       }
     }
     return { d, t };
@@ -261,11 +286,24 @@ export default function ScanSession({
         if (Object.keys(prog).some((pid) => !parts.some((p) => String(p.kit_part_id) === pid))) dropped = true;
         if (Object.keys(next).length > 0) keptKit[Number(k)] = next;
       }
+      const keptAlt: SingleAltProg = {};
+      for (const [k, v] of Object.entries(savedScans.data.altUse ?? {})) {
+        const item = shipItems.find((i) => i.product_id === Number(k));
+        if (!item || isKitItem(item) || !v?.alt) {
+          dropped = true;
+          continue;
+        }
+        const have = keptLines.find((l) => l.product.id === item.product_id)?.qty ?? 0;
+        const u = Math.min(Number(v.units) || 0, item.units - have);
+        if (u < Number(v.units)) dropped = true;
+        if (u > 0) keptAlt[item.product_id] = { alt: v.alt, units: u };
+      }
       const keptManual: Record<number, boolean> = {};
       for (const k of Object.keys(savedScans.data.manualPids ?? {})) if (keptLines.some((l) => l.product.id === Number(k))) keptManual[Number(k)] = true;
       setAll(keptLines);
       setKitProg(keptKit);
       setManualPids(keptManual);
+      setAltUse(keptAlt);
       let d = 0;
       let t = 0;
       for (const i of shipItems) {
@@ -279,11 +317,11 @@ export default function ScanSession({
           }
         } else {
           t += i.units;
-          d += Math.min(i.units, keptLines.find((l) => l.product.id === i.product_id)?.qty ?? 0);
+          d += Math.min(i.units, (keptLines.find((l) => l.product.id === i.product_id)?.qty ?? 0) + (keptAlt[i.product_id]?.units ?? 0));
         }
       }
       // when something was dropped, the cleaned copy is saved again by the effect below
-      lastSig.current = dropped ? "" : JSON.stringify({ channel: progressChannel, order_ref: initialReference.trim(), data: { lines: keptLines, kitProg: keptKit, manualPids: keptManual }, done: d, total: t });
+      lastSig.current = dropped ? "" : JSON.stringify({ channel: progressChannel, order_ref: initialReference.trim(), data: { lines: keptLines, kitProg: keptKit, manualPids: keptManual, altUse: keptAlt }, done: d, total: t });
       if (d > 0) {
         const when = new Date(savedScans.at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
         setFlash({
@@ -321,7 +359,7 @@ export default function ScanSession({
     const body = {
       channel: progressChannel as string,
       order_ref: initialReference.trim(),
-      data: { lines, kitProg, manualPids },
+      data: { lines, kitProg, manualPids, altUse },
       done: progressTotals.d,
       total: progressTotals.t,
     };
@@ -331,7 +369,7 @@ export default function ScanSession({
     if (saveTimer.current) clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(flushSave, 300);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lines, kitProg, manualPids, saving, hydrated, shipItems, progressTotals.d, progressTotals.t]);
+  }, [lines, kitProg, manualPids, altUse, saving, hydrated, shipItems, progressTotals.d, progressTotals.t]);
 
   // Leaving the screen (Back to all orders, another tab, a refresh): send whatever was not saved yet.
   useEffect(
@@ -362,6 +400,7 @@ export default function ScanSession({
     clear();
     setKitProg({});
     setManualPids({});
+    setAltUse({});
     setFlash({ kind: "info", text: saving ? "Cleared. Nothing is scanned on this order." : "Cleared. Nothing was saved." });
     focus();
   }
@@ -378,7 +417,11 @@ export default function ScanSession({
           note: note.trim() || null,
           ...(receive ? {} : { order_number: null }),
           lines: [
-            ...lines.map((l) => ({ product_id: l.product.id, quantity: l.qty, barcode_id: l.barcodeId, manual: !!manualPids[l.product.id] })),
+            // a part filled partly by scan and partly from its alternative is ONE line: both together, with how many came from the alternative
+            ...lines.map((l) => ({ product_id: l.product.id, quantity: l.qty + altUnits(l.product.id), barcode_id: l.barcodeId, manual: !!manualPids[l.product.id], ...altLineFields(altUse, l.product.id) })),
+            ...altList
+              .filter(([pid]) => !lines.some((l) => l.product.id === Number(pid)))
+              .map(([pid, u]) => ({ product_id: Number(pid), quantity: u.units, manual: false, ...altLineFields(altUse, Number(pid)) })),
             ...doneKits.map((i) => {
               const prog = kitProg[i.product_id] ?? {};
               return { product_id: i.product_id, quantity: i.units, manual: kitHasManual(kitParts[i.product_id], prog), substitutions: kitSubs(kitParts[i.product_id], prog) };
@@ -400,6 +443,7 @@ export default function ScanSession({
       clear();
       setKitProg({});
       setManualPids({});
+      setAltUse({});
       void loadShipLines(reference);
       setReference(initialReference);
       setNote("");
@@ -415,6 +459,7 @@ export default function ScanSession({
         clear();
         setKitProg({});
         setManualPids({});
+        setAltUse({});
         void loadShipLines(reference);
         setBatchId(newId());
         onCommitted?.();
@@ -489,12 +534,27 @@ export default function ScanSession({
                         <div className="font-medium">{i.title}</div>
                         <div className="text-xs text-gray-500">{i.sku}</div>
                         {i.custom_label && <div className="break-all text-xs font-medium text-blue-700">{i.custom_label}</div>}
+                        {!isKitItem(i) && (
+                          <SingleAltPanel
+                            productId={i.product_id}
+                            sku={i.sku}
+                            left={i.units - qtyOf(i.product_id) - altUnits(i.product_id)}
+                            use={altUse[i.product_id]}
+                            onUse={(u) => setAltUse((a) => ({ ...a, [i.product_id]: u }))}
+                            onUndo={() =>
+                              setAltUse((a) => {
+                                const { [i.product_id]: _gone, ...rest } = a;
+                                return rest;
+                              })
+                            }
+                          />
+                        )}
                       </td>
                       <td className="whitespace-nowrap px-3 py-2 text-xs text-gray-500">
                         Bin <span className="text-base font-semibold text-gray-900">{i.bin_location ?? "—"}</span>
                       </td>
                       <td className="whitespace-nowrap px-3 py-2 text-right font-semibold">
-                        {isKitItem(i) ? (done ? "All pieces done" : `Kit × ${i.units}: scan its pieces below`) : `${qtyOf(i.product_id)} of ${i.units}`}
+                        {isKitItem(i) ? (done ? "All pieces done" : `Kit × ${i.units}: scan its pieces below`) : `${qtyOf(i.product_id) + altUnits(i.product_id)} of ${i.units}`}
                       </td>
                       <td className="w-10 px-3 py-2 text-lg text-green-700">{done ? "✓" : ""}</td>
                     </tr>
@@ -636,7 +696,7 @@ export default function ScanSession({
         {!confirming ? (
           <button
             className={btnCls}
-            disabled={(lines.length === 0 && doneKits.length === 0) || badQty || needsRef || blocked || busy}
+            disabled={(lines.length === 0 && doneKits.length === 0 && altList.length === 0) || badQty || needsRef || blocked || busy}
             onClick={() => setConfirming(true)}
           >
             {receive
@@ -662,7 +722,7 @@ export default function ScanSession({
             </button>
           </>
         )}
-        {(lines.length > 0 || Object.keys(kitProg).length > 0) && !confirming && (
+        {(lines.length > 0 || Object.keys(kitProg).length > 0 || altList.length > 0) && !confirming && (
           <button
             className="text-sm underline"
             onClick={() => void clearAll()}
@@ -670,7 +730,7 @@ export default function ScanSession({
             Clear everything
           </button>
         )}
-        {needsRef && (lines.length > 0 || doneKits.length > 0) && <span className="text-sm text-amber-700">Enter the order number to commit.</span>}
+        {needsRef && (lines.length > 0 || doneKits.length > 0 || altList.length > 0) && <span className="text-sm text-amber-700">Enter the order number to commit.</span>}
         {badQty && <span className="text-sm text-amber-700">Every quantity must be 1 or more.</span>}
         {blocked && shipItems.length > 0 && (
           <span className="text-sm text-amber-700">

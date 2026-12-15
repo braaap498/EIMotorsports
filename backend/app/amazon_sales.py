@@ -35,7 +35,7 @@ from sqlalchemy.orm import Session
 from app.amazon_core import MARKETPLACES, _row, sp_get
 from app.auth import AuthUser, needs, require_admin, require_route_access
 from app.database import _session_factory, get_db
-from app.stock import lock_products, take_kit_components
+from app.stock import alt_share, lock_products, take_alternative_units, take_kit_components
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/amazon-sales", tags=["admin-amazon-sales"], dependencies=[Depends(require_admin)])
@@ -703,10 +703,14 @@ def take_stock_for_reference(db: Session, reference: str, merged: dict, email: s
             if not res:
                 continue
             take = min(left, int(res.quantity))
+            # units of this part filled from its approved alternative: the stock comes off the alternative, the original's shelf count is left alone
+            from_alt = alt_share(m.get("alt"), take)
+            if from_alt:
+                take_alternative_units(db, pid, m["alt"]["alt"], from_alt, ln.amazon_order_id, email)
             before = db.execute(text("select coalesce(quantity_on_hand, 0) from products where id = :p"), {"p": pid}).scalar()
-            after = db.execute(
+            after = before if take - from_alt <= 0 else db.execute(
                 text("update products set quantity_on_hand = greatest(0, coalesce(quantity_on_hand, 0) - :t), updated_at = now() where id = :p returning quantity_on_hand"),
-                {"t": take, "p": pid},
+                {"t": take - from_alt, "p": pid},
             ).scalar()
             if after != before:
                 lower_hold_marks(db, pid)

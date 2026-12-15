@@ -7,6 +7,7 @@ import { Badge, Notice, btnCls, btn2Cls, dangerCls, inputCls } from "../ui";
 import ScanBox from "./ScanBox";
 import { beep, lookupCode, newId, type Prod } from "./shared";
 import ManualPick from "./ManualPick";
+import SingleAltPanel, { altLineFields, loadSingleAlts, scanIntoSingleAlt, type SingleAltProg, type SingleAlts } from "./SingleAlt";
 import KitPieceList, { kitDone, kitHasManual, kitSubs, loadKitParts, pieceNeed, scanIntoKit, type KitParts, type KitProg } from "./KitPieces";
 
 type Item = {
@@ -41,7 +42,7 @@ type Order = {
   items: Item[];
 };
 /** What is saved on the server while an order is being picked (inventory/pick-progress), so the scans survive leaving the order or a refresh. */
-type SavedScans = { scanned: Record<string, number>; kitProg: Record<string, KitProg>; manualPids: Record<string, boolean> };
+type SavedScans = { scanned: Record<string, number>; kitProg: Record<string, KitProg>; manualPids: Record<string, boolean>; altUse?: SingleAltProg };
 type SavedProgress = { data: SavedScans; done: number; total: number; by: string | null; at: string; mine: boolean };
 
 type ToShip = {
@@ -83,6 +84,9 @@ export default function WebOrderShip({
   const [kitParts, setKitParts] = useState<KitParts>({});
   const [kitProg, setKitProg] = useState<Record<number, KitProg>>({});
   const [manualPids, setManualPids] = useState<Record<number, boolean>>({}); // single parts entered by hand (damaged barcode)
+  // a single part (not a kit) filled from an approved alternative, by the ORDERED part's id; singleAlts = the approved alternatives of each
+  const [altUse, setAltUse] = useState<SingleAltProg>({});
+  const [singleAlts, setSingleAlts] = useState<SingleAlts>({});
   const [list, setList] = useState<ToShip[]>([]);
   const [batchId, setBatchId] = useState(newId);
   const [perScan, setPerScan] = useState(1);
@@ -139,9 +143,13 @@ export default function WebOrderShip({
     let live = true;
     const ids = Array.from(new Set(order.items.filter((i) => i.product_id != null && i.ordered - i.shipped_before > 0).map((i) => i.product_id as number)));
     const num = order.order_number;
-    Promise.all(ids.map((id) => loadKitParts(id).then((parts) => [id, parts] as const).catch(() => [id, []] as const))).then((rows) => {
+    Promise.all(ids.map((id) => loadKitParts(id).then((parts) => [id, parts] as const).catch(() => [id, []] as const))).then(async (rows) => {
+      const kp = Object.fromEntries(rows.filter(([, parts]) => parts.length > 0));
+      const singles = ids.filter((id) => !kp[id]);
+      const alts = await Promise.all(singles.map((id) => loadSingleAlts(id).then((a) => [id, a] as const).catch(() => [id, []] as const)));
       if (live) {
-        setKitParts(Object.fromEntries(rows.filter(([, parts]) => parts.length > 0)));
+        setKitParts(kp);
+        setSingleAlts(Object.fromEntries(alts));
         setKitReadyFor(num);
       }
     });
@@ -179,6 +187,8 @@ export default function WebOrderShip({
     for (const i of order.items) {
       const parts = kitOf(i);
       if (parts && i.product_id != null) scannedEff[i.product_id] = kitDone(parts, pickUnits(i), kitProg[i.product_id] ?? {}) ? pickUnits(i) : 0;
+      // a single part counts what was scanned plus what an approved alternative covers
+      else if (i.product_id != null && altUse[i.product_id]) scannedEff[i.product_id] = (scanned[i.product_id] ?? 0) + altUse[i.product_id].units;
     }
   const left = (i: Item) => (i.product_id == null ? 0 : i.ordered - i.shipped_before - (scannedEff[i.product_id] ?? 0));
   const scannable = order ? order.items.filter((i) => i.product_id != null) : [];
@@ -220,7 +230,7 @@ export default function WebOrderShip({
           }
         } else {
           t += u;
-          d += Math.min(u, scanned[i.product_id] ?? 0);
+          d += Math.min(u, (scanned[i.product_id] ?? 0) + (altUse[i.product_id]?.units ?? 0));
         }
       }
     return { d, t };
@@ -264,7 +274,18 @@ export default function WebOrderShip({
     }
     const outManual: Record<number, boolean> = {};
     for (const k of Object.keys(sv.manualPids ?? {})) if (outScanned[Number(k)]) outManual[Number(k)] = true;
-    return { scanned: outScanned, kitProg: outKit, manualPids: outManual, dropped };
+    const outAlt: SingleAltProg = {};
+    for (const [k, v] of Object.entries(sv.altUse ?? {})) {
+      const item = o.items.find((i) => i.product_id === Number(k));
+      if (!item || kitOf(item) || !v?.alt) {
+        dropped = true;
+        continue;
+      }
+      const u = Math.min(Number(v.units) || 0, pickUnits(item) - (outScanned[Number(k)] ?? 0));
+      if (u < Number(v.units)) dropped = true;
+      if (u > 0) outAlt[Number(k)] = { alt: v.alt, units: u };
+    }
+    return { scanned: outScanned, kitProg: outKit, manualPids: outManual, altUse: outAlt, dropped };
   }
 
   // Once the order and its kit parts are both loaded, put the saved scans back (and only then start saving, so nothing is overwritten).
@@ -276,6 +297,7 @@ export default function WebOrderShip({
       setScanned(r.scanned);
       setKitProg(r.kitProg);
       setManualPids(r.manualPids);
+      setAltUse(r.altUse);
       let d = 0;
       let t = 0;
       for (const i of order.items) {
@@ -291,10 +313,10 @@ export default function WebOrderShip({
           }
         } else {
           t += u;
-          d += Math.min(u, r.scanned[i.product_id] ?? 0);
+          d += Math.min(u, (r.scanned[i.product_id] ?? 0) + (r.altUse[i.product_id]?.units ?? 0));
         }
       }
-      sig = JSON.stringify({ channel: "Website", order_ref: order.order_number, data: { scanned: r.scanned, kitProg: r.kitProg, manualPids: r.manualPids }, done: d, total: t });
+      sig = JSON.stringify({ channel: "Website", order_ref: order.order_number, data: { scanned: r.scanned, kitProg: r.kitProg, manualPids: r.manualPids, altUse: r.altUse }, done: d, total: t });
       lastSig.current = r.dropped ? "" : sig; // when something was dropped, the cleaned copy is saved again
       if (d > 0) {
         const when = new Date(savedScans.at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
@@ -334,7 +356,7 @@ export default function WebOrderShip({
     const body = {
       channel: "Website",
       order_ref: order.order_number,
-      data: { scanned, kitProg, manualPids },
+      data: { scanned, kitProg, manualPids, altUse },
       done: pieceTotals.d,
       total: pieceTotals.t,
     };
@@ -344,7 +366,7 @@ export default function WebOrderShip({
     if (saveTimer.current) clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(flushSave, 300);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scanned, kitProg, manualPids, order?.order_number, stage, hydratedFor, pieceTotals.d, pieceTotals.t]);
+  }, [scanned, kitProg, manualPids, altUse, order?.order_number, stage, hydratedFor, pieceTotals.d, pieceTotals.t]);
 
   // Leaving the screen (Back to all orders, another tab, a refresh): send whatever was not saved yet.
   useEffect(
@@ -372,10 +394,11 @@ export default function WebOrderShip({
       setFlash({ kind: "error", text: errMsg(e) });
       return;
     }
-    lastSig.current = JSON.stringify({ channel: "Website", order_ref: num, data: { scanned: {}, kitProg: {}, manualPids: {} }, done: 0, total: pieceTotals.t });
+    lastSig.current = JSON.stringify({ channel: "Website", order_ref: num, data: { scanned: {}, kitProg: {}, manualPids: {}, altUse: {} }, done: 0, total: pieceTotals.t });
     setScanned({});
     setKitProg({});
     setManualPids({});
+    setAltUse({});
     setBatchId(newId());
     setFlash({ kind: "info", text: "Started over. Nothing is scanned on this order." });
     focus();
@@ -402,6 +425,7 @@ export default function WebOrderShip({
       setScanned({});
       setKitProg({});
       setManualPids({});
+      setAltUse({});
       setBatchId(newId());
       resetPanels();
       setRefundAmt(((o.total_cents - o.refunded_cents) / 100).toFixed(2));
@@ -465,6 +489,28 @@ export default function WebOrderShip({
           focus();
           return;
         }
+        // an approved ALTERNATIVE of a single part on this order: it counts toward that part
+        const altHit = scanIntoSingleAlt(
+          order.items.filter((i) => i.product_id != null && !kitOf(i)).map((i) => ({ product_id: i.product_id as number, sku: i.sku ?? "", units: pickUnits(i) })),
+          singleAlts,
+          altUse,
+          (pid) => scanned[pid] ?? 0,
+          r.product.id,
+          n
+        );
+        if (altHit && "error" in altHit) {
+          beep(false);
+          setFlash({ kind: "error", text: altHit.error });
+          return;
+        }
+        if (altHit) {
+          setAltUse(altHit.prog);
+          setPerScan(1);
+          beep(true);
+          setFlash({ kind: "success", text: altHit.text });
+          focus();
+          return;
+        }
       }
       if (!item) {
         beep(false);
@@ -516,13 +562,14 @@ export default function WebOrderShip({
                 const prog = kitProg[id] ?? {};
                 return { product_id: id, quantity: q, manual: kitHasManual(parts, prog), substitutions: kitSubs(parts, prog) };
               }
-              return { product_id: id, quantity: q, manual: !!manualPids[id] };
+              return { product_id: id, quantity: q, manual: !!manualPids[id], ...altLineFields(altUse, id) };
             }),
         },
       });
       setScanned({});
       setKitProg({});
       setManualPids({});
+      setAltUse({});
       setBatchId(newId());
       loadList();
       if (r.fully_picked) {
@@ -543,6 +590,7 @@ export default function WebOrderShip({
         setScanned({});
         setKitProg({});
         setManualPids({});
+        setAltUse({});
         setBatchId(newId());
         loadList();
       } else {
@@ -641,6 +689,7 @@ export default function WebOrderShip({
       setScanned({});
       setKitProg({});
       setManualPids({});
+      setAltUse({});
       resetPanels();
       loadList();
       setFlash({
@@ -826,6 +875,7 @@ export default function WebOrderShip({
                   setScanned({});
                   setKitProg({});
                   setManualPids({});
+                  setAltUse({});
                   resetPanels();
                   setFlash({
                     kind: "info",
@@ -938,6 +988,23 @@ export default function WebOrderShip({
                         parts={kitOf(i)!}
                         prog={kitProg[i.product_id] ?? {}}
                         onChange={(next) => setKitProg((k) => ({ ...k, [i.product_id as number]: next }))}
+                      />
+                    </div>
+                  )}
+                  {stage === "pick" && i.product_id != null && pickUnits(i) > 0 && !kitOf(i) && (
+                    <div className="mt-2 pl-[68px]">
+                      <SingleAltPanel
+                        productId={i.product_id}
+                        sku={i.sku ?? ""}
+                        left={left(i)}
+                        use={altUse[i.product_id]}
+                        onUse={(u) => setAltUse((a) => ({ ...a, [i.product_id as number]: u }))}
+                        onUndo={() =>
+                          setAltUse((a) => {
+                            const { [i.product_id as number]: _gone, ...rest } = a;
+                            return rest;
+                          })
+                        }
                       />
                     </div>
                   )}
