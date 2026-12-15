@@ -932,13 +932,17 @@ def api_products(
         found: dict[int, list[str]] = {}
         for k in db.execute(
             text(
-                "select k.product_id, k.part_number, k.supplier_item_id, k.manual_item_id, si.supplier as sup, coalesce(si.active, false) as active, si.sku as si_sku "
+                "select k.product_id, k.part_number, k.supplier_item_id, k.manual_item_id, si.supplier as sup, coalesce(si.active, false) as active, si.sku as si_sku, "
+                "k.mfr_number as k_mfr, coalesce(k.label_use_mfr, false) as use_mfr, si.mfr_number as si_mfr "
                 "from product_kit_parts k left join supplier_items si on si.id = k.supplier_item_id "
                 "where k.product_id in :ids order by k.product_id, k.sort_order, k.id"
             ).bindparams(bindparam("ids", expanding=True)),
             {"ids": unlinked_ids},
         ).all():
-            who = (k.part_number or k.si_sku or "a part").strip() if (k.part_number or k.si_sku) else "a part"
+            # a piece ticked "Use the manu. part # for the custom label" is named by its manufacturer number (the Manufacturer # box,
+            # else the catalog's), the same way the label and the distributor screens name it; otherwise by its vendor SKU
+            mfr = ((k.k_mfr or "").strip() or (k.si_mfr or "").strip()) if k.use_mfr else ""
+            who = mfr or ((k.part_number or k.si_sku or "a part").strip() if (k.part_number or k.si_sku) else "a part")
             if k.supplier_item_id is None:
                 why = f"{who} is not matched to any catalog item" + (" (it is a manual part)" if k.manual_item_id else "")
             elif k.sup != SUPPLIER:
