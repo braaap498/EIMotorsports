@@ -10,6 +10,7 @@ type Row = {
   at: string;
   employee: string | null;
   email: string | null;
+  automatic: boolean; // done by the automatic drop shipper, not an employee
   action: string;
   action_label: string;
   channel: string;
@@ -195,7 +196,10 @@ export default function OrderActivityLog({ active }: { active: boolean }) {
                     <Badge tone={TONE[r.action] ?? "gray"}>{r.action_label}</Badge>
                   </td>
                   <td className="whitespace-nowrap px-3 py-2 font-mono text-xs">{r.eio_number}</td>
-                  <td className="px-3 py-2">{r.channel}</td>
+                  <td className="px-3 py-2">
+                    <div>{r.channel}</div>
+                    {r.automatic && <div className="text-xs text-gray-500">Automatic (Dropship)</div>}
+                  </td>
                   <td className="whitespace-nowrap px-3 py-2 font-mono text-xs">{r.order_ref}</td>
                   <td className="px-3 py-2 text-gray-700">{r.detail}</td>
                 </tr>

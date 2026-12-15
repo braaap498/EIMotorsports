@@ -49,6 +49,9 @@ ACTIONS = {
 }
 CHANNELS = ("Website", "eBay", "Amazon")
 EIO_DIGITS = 6
+# The automatic drop shipper logs its steps under this name (app.dropship_auto.SYSTEM_USER). It is a program, not an employee, so
+# it is left out of the Employee column and the employee filter, and shown under the channel instead.
+SYSTEM_EMAIL = "automatic drop ship"
 _ready = False
 
 
@@ -299,7 +302,11 @@ _ACTIVITY_SORTS = {
 def activity_employees(db: Session = Depends(get_db)):
     """Everyone who appears in the Employee column of the log (anyone with at least one row), for the employee filter."""
     rows = db.execute(
-        text("select lower(btrim(user_email)) as email from order_activity where nullif(btrim(user_email), '') is not null group by 1")
+        text(
+            "select lower(btrim(user_email)) as email from order_activity "
+            "where nullif(btrim(user_email), '') is not null and lower(btrim(user_email)) <> :sys group by 1"
+        ),
+        {"sys": SYSTEM_EMAIL},
     ).all()
     names = _names()
     items = [
@@ -368,12 +375,14 @@ def activity(
     items = []
     for r in rows:
         email = r.user_email
+        auto = (email or "").strip().lower() == SYSTEM_EMAIL
         items.append(
             {
                 "id": r.id,
                 "at": r.at,
-                "employee": names.get((email or "").strip().lower()) or ((email or "").split("@")[0] or None),
-                "email": email,
+                "employee": None if auto else (names.get((email or "").strip().lower()) or ((email or "").split("@")[0] or None)),
+                "email": None if auto else email,
+                "automatic": auto,
                 "action": r.action,
                 "action_label": ACTIONS.get(r.action, r.action),
                 "channel": r.channel,
