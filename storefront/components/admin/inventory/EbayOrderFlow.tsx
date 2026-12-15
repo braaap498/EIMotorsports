@@ -156,6 +156,7 @@ export default function EbayOrderFlow({
   orderRef,
   onClose,
   onPhase,
+  onFinished,
 }: {
   active: boolean;
   orderRef: string;
@@ -163,6 +164,8 @@ export default function EbayOrderFlow({
   onClose: () => void;
   /** Tells the parent where the order is, so Back can warn when the parts are committed but the order is not shipped. */
   onPhase?: (p: EbayPhase) => void;
+  /** Called after a commit that leaves nothing to ship (an order eBay already showed as shipped), so the parent can go back to the list. */
+  onFinished?: (message: string) => void;
 }) {
   const [lines, setLines] = useState<Line[]>([]);
   const [scanKey, setScanKey] = useState(0); // bumped after a pieces change so the parts-to-pick list is read again
@@ -174,6 +177,10 @@ export default function EbayOrderFlow({
   const backfilled = useRef(false);
   const phaseRef = useRef(onPhase);
   phaseRef.current = onPhase;
+  // set when a commit happens in this session, so a stale link to a finished order still shows the "nothing waiting" notice
+  const justCommitted = useRef(false);
+  const finishedRef = useRef(onFinished);
+  finishedRef.current = onFinished;
 
   const load = useCallback(async () => {
     try {
@@ -244,6 +251,14 @@ export default function EbayOrderFlow({
     phaseRef.current?.(phase);
   }, [phase]);
 
+  // Committed the parts of an order eBay already showed as shipped: nothing is left to do here, so go back to the list.
+  useEffect(() => {
+    if (phase === "gone" && justCommitted.current) {
+      justCommitted.current = false;
+      finishedRef.current?.(`Order ${orderRef} committed.`);
+    }
+  }, [phase, orderRef]);
+
   /* tracking / shipped belong to the whole order: update every line of it on screen */
   const patchOrder = (p: Patch) => {
     setLines((ls) => ls.map((l) => ({ ...l, ...p })));
@@ -253,6 +268,7 @@ export default function EbayOrderFlow({
   if (phase === "loading") return <p className="text-sm text-gray-500">Loading the order…</p>;
 
   if (phase === "gone") {
+    if (justCommitted.current) return null; // closing now; avoids a flash of the notice
     return (
       <div className="space-y-3">
         {msg && <Notice kind="error">{msg}</Notice>}
@@ -324,7 +340,11 @@ export default function EbayOrderFlow({
               </div>
             </Notice>
           )}
-          <ScanSession key={scanKey} mode="ship-other" strict active={active} initialReference={orderRef} progressChannel="eBay" onCommitted={() => void load()} />
+          <ScanSession key={scanKey} mode="ship-other" strict active={active} initialReference={orderRef} progressChannel="eBay" onCommitted={() => {
+              justCommitted.current = true;
+              void load();
+            }}
+          />
 
           {toPick.some((l) => l.product_id) && (
             <div className="flex justify-end">

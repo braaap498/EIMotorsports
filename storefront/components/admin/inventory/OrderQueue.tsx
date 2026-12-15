@@ -431,7 +431,17 @@ export default function OrderQueue({ active }: { active: boolean }) {
         {open.channel === "Website" ? (
           <WebOrderShip active={active} embedded openNumber={open.order_ref} onClosed={closeOrder} />
         ) : open.channel === "eBay" ? (
-          <EbayOrderFlow key={open.order_ref} active={active} orderRef={open.order_ref} onClose={closeOrder} onPhase={setEbayPhase} />
+          <EbayOrderFlow
+            key={open.order_ref}
+            active={active}
+            orderRef={open.order_ref}
+            onClose={closeOrder}
+            onPhase={setEbayPhase}
+            onFinished={(m) => {
+              setOkMsg(m);
+              closeOrder();
+            }}
+          />
         ) : (
           <div className="space-y-6">
             <ScanSession
