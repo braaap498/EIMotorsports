@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { api, apiBeacon, ApiError, errMsg } from "../../../lib/adminApi";
 import { Notice, btnCls, btn2Cls, inputCls, Field } from "../ui";
 import { useAccess } from "../AdminAccess";
@@ -10,7 +10,7 @@ import EbayDropShip from "./EbayDropShip";
 import { beep, lookupCode, newId, useLines, type Prod } from "./shared";
 import ManualPick from "./ManualPick";
 import { ProductThumb } from "../EbayOrderActions";
-import SingleAltPanel, { altLineFields, loadSingleAlts, scanIntoSingleAlt, type SingleAltProg, type SingleAlts } from "./SingleAlt";
+import { SingleAltBody, SingleAltNote, altLineFields, loadSingleAlts, scanIntoSingleAlt, type SingleAltProg, type SingleAlts } from "./SingleAlt";
 import KitPieceList, { kitDone, kitHasManual, kitSubs, loadKitParts, pieceNeed, scanIntoKit, type KitParts, type KitProg } from "./KitPieces";
 
 type ShipItem = { product_id: number; sku: string; custom_label?: string | null; title: string; units: number; is_kit: boolean; thumb?: string | null; bin_location?: string | null };
@@ -60,6 +60,7 @@ export default function ScanSession({
   // a single part (not a kit) filled from an approved alternative: by the ORDERED part's id. singleAlts = the approved alternatives of each.
   const [altUse, setAltUse] = useState<SingleAltProg>({});
   const [singleAlts, setSingleAlts] = useState<SingleAlts>({});
+  const [openAlt, setOpenAlt] = useState<number | null>(null); // the part whose alternative picker is open (shown as a gray row attached under it)
   const altUnits = (pid: number) => altUse[pid]?.units ?? 0;
   const altList = Object.entries(altUse).filter(([, u]) => u.units > 0);
   const kitItems = shipItems.filter((i) => (kitParts[i.product_id]?.length ?? 0) > 0);
@@ -525,8 +526,11 @@ export default function ScanSession({
               <tbody className="divide-y divide-gray-100">
                 {shipItems.map((i) => {
                   const done = itemDone(i);
+                  const altLeft = i.units - qtyOf(i.product_id) - altUnits(i.product_id);
+                  const pickerOpen = !isKitItem(i) && openAlt === i.product_id && altLeft > 0;
                   return (
-                    <tr key={i.product_id} className={done ? "bg-green-50" : ""}>
+                    <Fragment key={i.product_id}>
+                    <tr className={done ? "bg-green-50" : ""}>
                       <td className="w-20 px-3 py-2">
                         <ProductThumb src={i.thumb ?? null} />
                       </td>
@@ -535,12 +539,11 @@ export default function ScanSession({
                         <div className="text-xs text-gray-500">{i.sku}</div>
                         {i.custom_label && <div className="break-all text-xs font-medium text-blue-700">{i.custom_label}</div>}
                         {!isKitItem(i) && (
-                          <SingleAltPanel
-                            productId={i.product_id}
-                            sku={i.sku}
-                            left={i.units - qtyOf(i.product_id) - altUnits(i.product_id)}
+                          <SingleAltNote
+                            left={altLeft}
                             use={altUse[i.product_id]}
-                            onUse={(u) => setAltUse((a) => ({ ...a, [i.product_id]: u }))}
+                            open={pickerOpen}
+                            onToggle={() => setOpenAlt(openAlt === i.product_id ? null : i.product_id)}
                             onUndo={() =>
                               setAltUse((a) => {
                                 const { [i.product_id]: _gone, ...rest } = a;
@@ -558,6 +561,23 @@ export default function ScanSession({
                       </td>
                       <td className="w-10 px-3 py-2 text-lg text-green-700">{done ? "✓" : ""}</td>
                     </tr>
+                    {pickerOpen && (
+                      // the picker opens as a darker gray row attached under the part, the full width of the card, so the part's own row does not grow
+                      <tr className="!border-t-0">
+                        <td colSpan={5} className="bg-gray-100 px-3 py-2">
+                          <SingleAltBody
+                            boxed={false}
+                            productId={i.product_id}
+                            sku={i.sku}
+                            left={altLeft}
+                            use={altUse[i.product_id]}
+                            onUse={(u) => setAltUse((a) => ({ ...a, [i.product_id]: u }))}
+                            onClose={() => setOpenAlt(null)}
+                          />
+                        </td>
+                      </tr>
+                    )}
+                    </Fragment>
                   );
                 })}
               </tbody>
