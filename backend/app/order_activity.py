@@ -297,6 +297,36 @@ _ACTIVITY_SORTS = {
 }
 
 
+def _activity_widths(db: Session, clause: str, params: dict, names: dict) -> dict:
+    """How many characters the widest entry of each column needs, over EVERYTHING the filters match (not just this page), so the
+    screen can give each column one fixed width and the columns do not change size from page to page. Never raises."""
+    try:
+        r = db.execute(
+            text(
+                "select max(length(a.order_ref)) as ref, max(length(a.detail)) as detail, max(length(a.channel)) as channel, "
+                "coalesce(bool_or(lower(btrim(a.user_email)) = :sys), false) as any_auto, "
+                f"array_agg(distinct a.action) as actions, array_agg(distinct lower(btrim(a.user_email))) as emails {_ACTIVITY_FROM} {clause}"
+            ),
+            {**params, "sys": SYSTEM_EMAIL},
+        ).first()
+    except Exception:
+        log.exception("Could not measure the order activity columns")
+        return {}
+    emp = 0
+    for em in (r.emails or []):
+        if not em or em == SYSTEM_EMAIL:
+            continue
+        name = names.get(em) or (em.split("@")[0] or em)
+        emp = max(emp, len(name), len(em))
+    return {
+        "employee": emp,
+        "action": max([len(ACTIONS.get(x, x)) for x in (r.actions or []) if x] or [0]),
+        "channel": max(int(r.channel or 0), len("Automatic (Dropship)") if r.any_auto else 0),
+        "order": int(r.ref or 0),
+        "detail": min(int(r.detail or 0), 70),  # a very long note wraps instead of making the column huge
+    }
+
+
 @router.get("/employees")
 @needs("inventory.receive", "inventory.ship", "inventory.barcodes", "inventory.adjust")
 def activity_employees(db: Session = Depends(get_db)):
@@ -372,6 +402,7 @@ def activity(
         params,
     ).all()
     names = _names()
+    widths = _activity_widths(db, clause, params, names)
     items = []
     for r in rows:
         email = r.user_email
@@ -391,4 +422,4 @@ def activity(
                 "detail": r.detail,
             }
         )
-    return {"items": items, "total": int(total)}
+    return {"items": items, "total": int(total), "widths": widths}

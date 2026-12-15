@@ -5,6 +5,7 @@ import { api, errMsg } from "../../../lib/adminApi";
 import { Badge, Notice, Pager, btn2Cls, inputCls } from "../ui";
 import { SortTh, useSort } from "../SortHeader";
 import OrderActivityLog from "./OrderActivityLog";
+import { colWidth, tableWidth } from "./colWidths";
 
 type Batch = {
   id: string;
@@ -145,6 +146,7 @@ type Change = {
   old_value: string | null;
   new_value: string | null;
 };
+type ChangeWidths = { who: number; warehouse: number; sku: number; title: number; change: number };
 const CHANGE_LIMIT = 50;
 type ChangeSort = "when" | "who" | "warehouse" | "part" | "change";
 
@@ -176,6 +178,7 @@ function WarehouseChanges({ active }: { active: boolean }) {
   const [offset, setOffset] = useState(0);
   const [items, setItems] = useState<Change[]>([]);
   const [total, setTotal] = useState(0);
+  const [widths, setWidths] = useState<ChangeWidths | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState("");
   const { sort, toggle } = useSort<ChangeSort>(); // nothing chosen = newest first
@@ -207,10 +210,11 @@ function WarehouseChanges({ active }: { active: boolean }) {
       p.set("sort", sort.key);
       p.set("dir", sort.dir);
     }
-    api<{ total: number; items: Change[] }>(`/inventory/warehouses/changes?${p.toString()}`)
+    api<{ total: number; items: Change[]; widths?: ChangeWidths }>(`/inventory/warehouses/changes?${p.toString()}`)
       .then((r) => {
         setItems(r.items);
         setTotal(r.total);
+        if (r.widths) setWidths(r.widths);
         setError("");
         setLoaded(true);
       })
@@ -219,6 +223,15 @@ function WarehouseChanges({ active }: { active: boolean }) {
   useEffect(() => {
     if (active) load();
   }, [active, load]);
+
+  // One fixed width per column, from the widest entry over everything the filters match, so nothing jumps between pages.
+  const cols = widths && [
+    colWidth(10, "When"), // 11/16/2026 / 1:30:27 PM
+    colWidth(widths.who, "Who"),
+    colWidth(widths.warehouse, "Warehouse"),
+    colWidth(Math.max(widths.sku, widths.title), "Part"),
+    colWidth(widths.change, "Change"),
+  ];
 
   const reset = () => setOffset(0);
   const onSort = (k: ChangeSort) => {
@@ -265,14 +278,22 @@ function WarehouseChanges({ active }: { active: boolean }) {
       {error && <Notice kind="error">{error}</Notice>}
       <Pager total={total} limit={CHANGE_LIMIT} offset={offset} onChange={setOffset} />
       <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
-        <table className="w-full min-w-[70rem] table-fixed text-left text-sm">
-          <colgroup>
-            <col className="w-[9rem]" />
-            <col className="w-[16rem]" />
-            <col className="w-[12rem]" />
-            <col />
-            <col className="w-[20rem]" />
-          </colgroup>
+        <table className={`text-left text-sm ${cols ? "table-fixed" : "w-full min-w-[70rem] table-fixed"}`} style={cols ? { width: tableWidth(cols) } : undefined}>
+          {cols ? (
+            <colgroup>
+              {cols.map((w, i) => (
+                <col key={i} style={{ width: w }} />
+              ))}
+            </colgroup>
+          ) : (
+            <colgroup>
+              <col className="w-[9rem]" />
+              <col className="w-[16rem]" />
+              <col className="w-[12rem]" />
+              <col />
+              <col className="w-[20rem]" />
+            </colgroup>
+          )}
           <thead className="bg-gray-50 text-xs uppercase text-gray-500">
             <tr>
               <SortTh label="When" k="when" sort={sort} onSort={onSort} />
@@ -289,11 +310,11 @@ function WarehouseChanges({ active }: { active: boolean }) {
                   <div>{new Date(c.at).toLocaleDateString()}</div>
                   <div className="text-gray-500">{new Date(c.at).toLocaleTimeString()}</div>
                 </td>
-                <td className="truncate px-3 py-2" title={c.user_email ?? ""}>{c.user_email ?? "—"}</td>
-                <td className="truncate px-3 py-2" title={c.warehouse_name ?? ""}>{c.warehouse_name ?? "—"}</td>
+                <td className="whitespace-nowrap px-3 py-2" title={c.user_email ?? ""}>{c.user_email ?? "—"}</td>
+                <td className="whitespace-nowrap px-3 py-2" title={c.warehouse_name ?? ""}>{c.warehouse_name ?? "—"}</td>
                 <td className="px-3 py-2">
                   <div>{c.sku ?? "—"}</div>
-                  <div className="truncate text-gray-500" title={c.title ?? ""}>{c.title}</div>
+                  <div className="break-words text-gray-500">{c.title}</div>
                 </td>
                 <td className="px-3 py-2">{describe(c)}</td>
               </tr>

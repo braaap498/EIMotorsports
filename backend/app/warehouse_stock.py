@@ -397,7 +397,28 @@ def stock_changes(
         ),
         params,
     ).all()
-    return {"total": int(total or 0), "items": [dict(r._mapping) for r in rows]}
+    # how many characters the widest entry of each column needs, over everything the filters match (not just this page), so the
+    # screen can give each column one fixed width that does not change from page to page
+    widths: dict = {}
+    try:
+        m = db.execute(
+            text(
+                "select max(length(l.user_email)) as who, max(length(coalesce(w.name, l.warehouse_name))) as wh, "
+                "max(length(l.sku)) as sku, max(length(l.title)) as title, "
+                "max(case l.action "
+                "when 'added' then 28 + length(coalesce(l.new_value, '')) "
+                "when 'removed' then 33 + length(coalesce(l.old_value, '')) "
+                "when 'count' then 16 + length(coalesce(l.old_value, '')) + length(coalesce(l.new_value, '')) "
+                "when 'restock' then 22 + greatest(length(coalesce(l.old_value, '')), 4) + greatest(length(coalesce(l.new_value, '')), 4) "
+                "else 0 end) as chg "
+                f"from warehouse_change_log l left join warehouses w on w.id = l.warehouse_id where {where}"
+            ),
+            params,
+        ).first()
+        widths = {"who": int(m.who or 0), "warehouse": int(m.wh or 0), "sku": int(m.sku or 0), "title": min(int(m.title or 0), 60), "change": int(m.chg or 0)}
+    except Exception:
+        log.exception("Could not measure the warehouse change columns")
+    return {"total": int(total or 0), "items": [dict(r._mapping) for r in rows], "widths": widths}
 
 
 _STOCK_SORTS = {

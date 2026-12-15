@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errMsg } from "../../../lib/adminApi";
 import { Badge, Notice, Pager, btn2Cls, inputCls } from "../ui";
 import { SortTh, useSort } from "../SortHeader";
+import { colWidth, tableWidth } from "./colWidths";
 
 type Row = {
   id: number;
@@ -20,6 +21,7 @@ type Row = {
 };
 
 type SortKey = "date" | "employee" | "action" | "eio" | "channel" | "order" | "detail";
+type Widths = { employee?: number; action?: number; channel?: number; order?: number; detail?: number };
 type Emp = { email: string; employee: string };
 const LIMIT = 50;
 const TONE: Record<string, "gray" | "green" | "amber" | "blue"> = {
@@ -44,6 +46,7 @@ export default function OrderActivityLog({ active }: { active: boolean }) {
   const [offset, setOffset] = useState(0);
   const [rows, setRows] = useState<Row[]>([]);
   const [total, setTotal] = useState(0);
+  const [widths, setWidths] = useState<Widths | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const seq = useRef(0);
@@ -63,16 +66,28 @@ export default function OrderActivityLog({ active }: { active: boolean }) {
       p.set("dir", sort.dir);
     }
     setLoading(true);
-    api<{ items: Row[]; total: number }>(`/inventory/activity?${p.toString()}`)
+    api<{ items: Row[]; total: number; widths?: Widths }>(`/inventory/activity?${p.toString()}`)
       .then((r) => {
         if (my !== seq.current) return;
         setRows(r.items);
         setTotal(r.total);
+        if (r.widths) setWidths(r.widths);
         setError("");
       })
       .catch((e) => my === seq.current && setError(errMsg(e)))
       .finally(() => my === seq.current && setLoading(false));
   }, [q, action, channel, employee, fFrom, fTo, sort.key, sort.dir, offset]);
+
+  // One fixed width per column, from the widest entry over everything the filters match, so nothing jumps between pages.
+  const cols = widths && [
+    colWidth(22, "Date and time"), // "11/16/2026, 1:30:27 PM"
+    colWidth(widths.employee, "Employee"),
+    colWidth((widths.action ?? 0) + 3, "Action"), // the badge has its own padding
+    colWidth(10, "EIO"), // EIO-000178
+    colWidth(widths.channel, "Channel"),
+    colWidth(widths.order, "Order number"),
+    colWidth(widths.detail, "Details"),
+  ];
 
   const onSort = (k: SortKey) => {
     toggle(k);
@@ -170,9 +185,17 @@ export default function OrderActivityLog({ active }: { active: boolean }) {
       </div>
       {error && <Notice kind="error">{error}</Notice>}
       {!error && !loading && rows.length === 0 && <p className="text-sm text-gray-500">Nothing recorded yet.</p>}
+      <Pager total={total} limit={LIMIT} offset={offset} onChange={setOffset} />
       {rows.length > 0 && (
         <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
-          <table className="w-full text-left text-sm">
+          <table className={`text-left text-sm ${cols ? "table-fixed" : "w-full"}`} style={cols ? { width: tableWidth(cols) } : undefined}>
+            {cols && (
+              <colgroup>
+                {cols.map((w, i) => (
+                  <col key={i} style={{ width: w }} />
+                ))}
+              </colgroup>
+            )}
             <thead className="bg-gray-50 text-xs uppercase text-gray-500">
               <tr>
                 <SortTh label="Date and time" k="date" sort={sort} onSort={onSort} />
@@ -188,7 +211,7 @@ export default function OrderActivityLog({ active }: { active: boolean }) {
               {rows.map((r) => (
                 <tr key={r.id} className="align-top">
                   <td className="whitespace-nowrap px-3 py-2">{new Date(r.at).toLocaleString()}</td>
-                  <td className="px-3 py-2" title={r.email ?? undefined}>
+                  <td className="whitespace-nowrap px-3 py-2" title={r.email ?? undefined}>
                     <div className="font-medium">{r.employee ?? "—"}</div>
                     <div className="text-xs text-gray-500">{r.email}</div>
                   </td>
