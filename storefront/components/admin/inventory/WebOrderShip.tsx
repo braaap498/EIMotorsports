@@ -1,13 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, ApiError, errMsg } from "../../../lib/adminApi";
+import { api, apiBeacon, ApiError, errMsg } from "../../../lib/adminApi";
 import { useAccess } from "../AdminAccess";
 import { Badge, Notice, btnCls, btn2Cls, dangerCls, inputCls } from "../ui";
 import ScanBox from "./ScanBox";
 import { beep, lookupCode, newId, type Prod } from "./shared";
 import ManualPick from "./ManualPick";
-import KitPieceList, { kitDone, kitHasManual, kitSubs, loadKitParts, scanIntoKit, type KitParts, type KitProg } from "./KitPieces";
+import KitPieceList, { kitDone, kitHasManual, kitSubs, loadKitParts, pieceNeed, scanIntoKit, type KitParts, type KitProg } from "./KitPieces";
 
 type Item = {
   item_id: number;
@@ -40,6 +40,10 @@ type Order = {
   ship_to: { name?: string; line1?: string; line2?: string; city?: string; region?: string; postal_code?: string };
   items: Item[];
 };
+/** What is saved on the server while an order is being picked (inventory/pick-progress), so the scans survive leaving the order or a refresh. */
+type SavedScans = { scanned: Record<string, number>; kitProg: Record<string, KitProg>; manualPids: Record<string, boolean> };
+type SavedProgress = { data: SavedScans; done: number; total: number; by: string | null; at: string; mine: boolean };
+
 type ToShip = {
   order_number: string;
   customer_name: string | null;
@@ -87,6 +91,13 @@ export default function WebOrderShip({
   const [confirming, setConfirming] = useState(false);
   const [dropSel, setDropSel] = useState<Record<number, boolean>>({}); // parts ticked for drop shipping (default: the short ones)
   const [busy, setBusy] = useState(false);
+  // saved scans: fetched when the order is opened, put back once the kit parts have loaded, then saved again after every scan
+  const [savedScans, setSavedScans] = useState<SavedProgress | null>(null);
+  const [kitReadyFor, setKitReadyFor] = useState<string | null>(null);
+  const [hydratedFor, setHydratedFor] = useState<string | null>(null);
+  const lastSig = useRef("");
+  const pendingSave = useRef<{ sig: string; body: Record<string, unknown> } | null>(null);
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // short pick
   const [shortFor, setShortFor] = useState<number | null>(null);
@@ -127,8 +138,12 @@ export default function WebOrderShip({
     if (!order || order.status !== "paid" || order.picked_at) return;
     let live = true;
     const ids = Array.from(new Set(order.items.filter((i) => i.product_id != null && i.ordered - i.shipped_before > 0).map((i) => i.product_id as number)));
+    const num = order.order_number;
     Promise.all(ids.map((id) => loadKitParts(id).then((parts) => [id, parts] as const).catch(() => [id, []] as const))).then((rows) => {
-      if (live) setKitParts(Object.fromEntries(rows.filter(([, parts]) => parts.length > 0)));
+      if (live) {
+        setKitParts(Object.fromEntries(rows.filter(([, parts]) => parts.length > 0)));
+        setKitReadyFor(num);
+      }
     });
     return () => {
       live = false;
@@ -186,10 +201,203 @@ export default function WebOrderShip({
     return api<Order>(`/inventory/orders/${encodeURIComponent(num.trim())}`);
   }
 
+  // How far the pick is, in parts (a kit counts by its pieces): shown here and on the order list.
+  const pieceTotals = (() => {
+    let d = 0;
+    let t = 0;
+    if (order)
+      for (const i of order.items) {
+        const u = pickUnits(i);
+        if (u <= 0 || i.product_id == null) continue;
+        const parts = kitOf(i);
+        if (parts) {
+          const prog = kitProg[i.product_id] ?? {};
+          for (const p of parts) {
+            const need = pieceNeed(p, u);
+            const st = prog[p.kit_part_id];
+            t += need;
+            d += Math.min(need, (st?.got ?? 0) + (st?.altGot ?? 0));
+          }
+        } else {
+          t += u;
+          d += Math.min(u, scanned[i.product_id] ?? 0);
+        }
+      }
+    return { d, t };
+  })();
+
+  /** The saved scans, checked against the order as it is now. Anything that no longer fits (a line was cancelled, a kit changed) is dropped. */
+  function sanitizeSaved(o: Order, sv: SavedScans) {
+    let dropped = false;
+    const outScanned: Record<number, number> = {};
+    for (const [k, v] of Object.entries(sv.scanned ?? {})) {
+      const item = o.items.find((i) => i.product_id === Number(k));
+      if (!item || kitOf(item)) {
+        dropped = true;
+        continue;
+      }
+      const q = Math.min(Number(v) || 0, pickUnits(item));
+      if (q < Number(v)) dropped = true;
+      if (q > 0) outScanned[Number(k)] = q;
+    }
+    const outKit: Record<number, KitProg> = {};
+    for (const [k, prog] of Object.entries(sv.kitProg ?? {})) {
+      const item = o.items.find((i) => i.product_id === Number(k));
+      const parts = kitParts[Number(k)];
+      if (!item || !parts) {
+        dropped = true;
+        continue;
+      }
+      const units = pickUnits(item);
+      const next: KitProg = {};
+      for (const part of parts) {
+        const st = prog[part.kit_part_id];
+        if (!st) continue;
+        const need = pieceNeed(part, units);
+        const got = Math.min(st.got, need);
+        const altGot = Math.min(st.altGot, need - got);
+        if (got < st.got || altGot < st.altGot) dropped = true;
+        if (got + altGot > 0) next[part.kit_part_id] = { ...st, got, altGot, alt: altGot > 0 ? st.alt : null };
+      }
+      if (Object.keys(prog).some((pid) => !parts.some((p) => String(p.kit_part_id) === pid))) dropped = true;
+      if (Object.keys(next).length > 0) outKit[Number(k)] = next;
+    }
+    const outManual: Record<number, boolean> = {};
+    for (const k of Object.keys(sv.manualPids ?? {})) if (outScanned[Number(k)]) outManual[Number(k)] = true;
+    return { scanned: outScanned, kitProg: outKit, manualPids: outManual, dropped };
+  }
+
+  // Once the order and its kit parts are both loaded, put the saved scans back (and only then start saving, so nothing is overwritten).
+  useEffect(() => {
+    if (!order || stage !== "pick" || kitReadyFor !== order.order_number || hydratedFor === order.order_number) return;
+    let sig = JSON.stringify({ scanned: {}, kitProg: {}, manualPids: {} });
+    if (savedScans) {
+      const r = sanitizeSaved(order, savedScans.data);
+      setScanned(r.scanned);
+      setKitProg(r.kitProg);
+      setManualPids(r.manualPids);
+      let d = 0;
+      let t = 0;
+      for (const i of order.items) {
+        const u = pickUnits(i);
+        if (u <= 0 || i.product_id == null) continue;
+        const parts = kitOf(i);
+        if (parts) {
+          for (const p of parts) {
+            const need = pieceNeed(p, u);
+            const st = r.kitProg[i.product_id]?.[p.kit_part_id];
+            t += need;
+            d += Math.min(need, (st?.got ?? 0) + (st?.altGot ?? 0));
+          }
+        } else {
+          t += u;
+          d += Math.min(u, r.scanned[i.product_id] ?? 0);
+        }
+      }
+      sig = JSON.stringify({ channel: "Website", order_ref: order.order_number, data: { scanned: r.scanned, kitProg: r.kitProg, manualPids: r.manualPids }, done: d, total: t });
+      lastSig.current = r.dropped ? "" : sig; // when something was dropped, the cleaned copy is saved again
+      if (d > 0) {
+        const when = new Date(savedScans.at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+        setFlash({
+          kind: r.dropped ? "info" : "success",
+          text:
+            `Picking on where it was left: ${d} of ${t} parts picked (saved ${savedScans.mine ? "by you" : `by ${savedScans.by ?? "someone"}`}, ${when}). Press Start over to clear them.` +
+            (r.dropped ? " Some saved scans no longer match the order and were dropped." : ""),
+        });
+      }
+    } else {
+      lastSig.current = "none"; // nothing saved and nothing scanned yet: no need to save an empty order
+    }
+    setSavedScans(null);
+    setHydratedFor(order.order_number);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [order?.order_number, stage, kitReadyFor, hydratedFor, savedScans]);
+
+  function flushSave() {
+    const l = pendingSave.current;
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+    if (!l) return;
+    pendingSave.current = null;
+    lastSig.current = l.sig;
+    api("/inventory/pick-progress", { method: "POST", body: l.body }).catch((e) => {
+      lastSig.current = "";
+      setFlash({ kind: "error", text: `Your scans could not be saved: ${errMsg(e)}` });
+    });
+  }
+
+  // Save the scans after every change (a short pause first, so a quick run of scans is one save).
+  useEffect(() => {
+    if (!order || stage !== "pick" || hydratedFor !== order.order_number) return;
+    const body = {
+      channel: "Website",
+      order_ref: order.order_number,
+      data: { scanned, kitProg, manualPids },
+      done: pieceTotals.d,
+      total: pieceTotals.t,
+    };
+    const sig = JSON.stringify(body);
+    if (sig === lastSig.current || (body.done === 0 && lastSig.current === "none")) return;
+    pendingSave.current = { sig, body };
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(flushSave, 300);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scanned, kitProg, manualPids, order?.order_number, stage, hydratedFor, pieceTotals.d, pieceTotals.t]);
+
+  // Leaving the screen (Back to all orders, another tab, a refresh): send whatever was not saved yet.
+  useEffect(
+    () => () => {
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+      const l = pendingSave.current;
+      if (l) apiBeacon("/inventory/pick-progress", l.body);
+    },
+    []
+  );
+
+  /** Throw away this order's scans (saved ones too) and begin again. */
+  async function startOver() {
+    if (!order) return;
+    if (!window.confirm("Clear every part scanned so far on this order and start over? Put those parts back on the shelf first if you already pulled them.")) return;
+    const num = order.order_number;
+    pendingSave.current = null;
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+    try {
+      await api("/inventory/pick-progress/clear", { method: "POST", body: { channel: "Website", order_ref: num } });
+    } catch (e) {
+      setFlash({ kind: "error", text: errMsg(e) });
+      return;
+    }
+    lastSig.current = JSON.stringify({ channel: "Website", order_ref: num, data: { scanned: {}, kitProg: {}, manualPids: {} }, done: 0, total: pieceTotals.t });
+    setScanned({});
+    setKitProg({});
+    setManualPids({});
+    setBatchId(newId());
+    setFlash({ kind: "info", text: "Started over. Nothing is scanned on this order." });
+    focus();
+  }
+
   async function openOrder(num: string) {
     setFlash(null);
     try {
       const o = await fetchOrder(num);
+      let prog: SavedProgress | null = null;
+      try {
+        const r = await api<{ progress: SavedProgress | null }>(
+          `/inventory/pick-progress?channel=Website&order_ref=${encodeURIComponent(o.order_number)}`
+        );
+        prog = r.progress;
+      } catch {
+        prog = null; // the order still opens; it just starts with no saved scans
+      }
+      setSavedScans(prog);
+      setKitReadyFor(null);
+      setHydratedFor(null);
+      lastSig.current = "";
       setOrder(o);
       setScanned({});
       setKitProg({});
@@ -600,21 +808,36 @@ export default function WebOrderShip({
                 <div className="mt-1 text-gray-600">Cancel reason: {order.cancel_reason}</div>
               )}
             </div>
-            <button
-              className={btn2Cls}
-              onClick={() => {
-                setOrder(null);
-                setScanned({});
-                setKitProg({});
-                setManualPids({});
-                resetPanels();
-                setFlash({ kind: "info", text: "Order closed. Anything scanned but not committed was not saved." });
-                loadList();
-                focus();
-              }}
-            >
-              Close order
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {stage === "pick" && pieceTotals.d > 0 && (
+                <>
+                  <Badge tone="amber">{pieceTotals.d} of {pieceTotals.t} picked</Badge>
+                  <button className={btn2Cls} onClick={() => void startOver()}>
+                    Start over
+                  </button>
+                </>
+              )}
+              <button
+                className={btn2Cls}
+                onClick={() => {
+                  flushSave();
+                  const kept = stage === "pick" ? pieceTotals.d : 0;
+                  setOrder(null);
+                  setScanned({});
+                  setKitProg({});
+                  setManualPids({});
+                  resetPanels();
+                  setFlash({
+                    kind: "info",
+                    text: kept > 0 ? `Order closed. Your ${kept} scanned parts are saved: open the order again to carry on.` : "Order closed.",
+                  });
+                  loadList();
+                  focus();
+                }}
+              >
+                Close order
+              </button>
+            </div>
           </div>
 
           {order.attention.length > 0 && (

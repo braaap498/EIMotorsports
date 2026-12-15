@@ -43,6 +43,9 @@ Routes
   POST   /inventory/claims                  mark an order "being picked by me" (409 if someone else has it, unless take_over)
   POST   /inventory/claims/heartbeat        keep my claim alive while the order is open
   POST   /inventory/claims/release          let go of my claim
+  GET    /inventory/pick-progress           the scans saved for an order (so a half-picked order can be picked up again)
+  POST   /inventory/pick-progress           save the scans so far (empty = nothing saved)
+  POST   /inventory/pick-progress/clear     Start over: throw the saved scans away
   GET    /inventory/orders/{order_number}   one order with what is still to scan
   POST   /inventory/ship                    commit a scan-out batch (website order pick, or eBay / other)
   POST   /inventory/orders/{n}/short        flag a line that could not be picked (missing / damaged)
@@ -58,6 +61,7 @@ Routes
   GET    /inventory/warehouses              the warehouses (just "E&I Warehouse" to start) and what each holds
   PATCH  /inventory/warehouses/{id}         rename a warehouse
 """
+import json
 import logging
 import re
 import uuid
@@ -71,7 +75,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.auth import AuthUser, current_user, needs, require_route_access
+from app.auth import ADMIN_ROLES, AuthUser, current_user, needs, require_route_access
 from app import fulfillment, order_activity
 from app.database import get_db
 from app.images import thumb_url
@@ -1332,6 +1336,47 @@ def _ensure_claims_table(db: Session) -> None:
     _claims_ready = True
 
 
+PROGRESS_HOLD_HOURS = 12  # scans saved on an order keep it reserved for the person who made them for this long after their last scan
+_progress_ready = False
+
+
+def _ensure_progress_table(db: Session) -> None:
+    global _progress_ready
+    if _progress_ready:
+        return
+    db.execute(
+        text(
+            """
+            create table if not exists inventory_pick_progress (
+                channel text not null,
+                order_ref text not null,
+                saved_by text not null,
+                data jsonb not null default '{}'::jsonb,
+                done int not null default 0,
+                total int not null default 0,
+                updated_at timestamptz not null default now(),
+                primary key (channel, order_ref)
+            )
+            """
+        )
+    )
+    db.commit()
+    _progress_ready = True
+
+
+def _drop_progress(db: Session, channel: str, order_ref: str) -> None:
+    """Forget the saved scans of an order (it was committed or cancelled). Runs inside the caller's transaction and never
+    stops it: if the table is not there yet there is nothing to forget."""
+    try:
+        with db.begin_nested():
+            db.execute(
+                text("delete from inventory_pick_progress where channel = :c and order_ref = :r"),
+                {"c": channel, "r": order_ref},
+            )
+    except Exception:
+        log.warning("could not clear saved pick progress for %s %s", channel, order_ref, exc_info=True)
+
+
 def _who(email: Optional[str]) -> Optional[str]:
     return email.split("@")[0] if email else None
 
@@ -1567,12 +1612,15 @@ def order_queue(
     offset: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=200),
     db: Session = Depends(get_db),
+    user: AuthUser = Depends(current_user),
 ):
     """Every order still waiting to be picked or shipped, all sales channels together, OLDEST FIRST (no channel
     gets priority). channel = '' for all, or one channel name (case does not matter).
     URGENT orders (see app/fulfillment.py) waiting for a human decision are pinned above the list, in red, on the first page."""
     _ensure_claims_table(db)
+    _ensure_progress_table(db)
     _ensure_tracking_cols(db)
+    me = user.email or user.user_id
     try:
         urgent = fulfillment.urgent_orders(db)
     except Exception:  # the pinned list is a safety net: if it cannot be worked out, the normal list must still work
@@ -1593,6 +1641,7 @@ def order_queue(
         "lim": limit,
         "off": offset,
         "ukeys": list(urgent),
+        "hold": f"{PROGRESS_HOLD_HOURS} hours",
     }
     is_urgent = "((q.channel || '|' || q.order_ref) = any(cast(:ukeys as text[])))"
     main_total = db.execute(
@@ -1605,11 +1654,15 @@ def order_queue(
             text(
                 _QUEUE_CTE
                 + f"""
-                select q.*, c.claimed_by
+                select q.*, c.claimed_by,
+                       pr.saved_by as prog_by, pr.done as prog_done, pr.total as prog_total, pr.updated_at as prog_at
                 from q
                 left join inventory_order_claims c
                   on c.channel = q.channel and c.order_ref = q.order_ref
                  and c.heartbeat_at > now() - interval '{CLAIM_MINUTES} minutes'
+                left join inventory_pick_progress pr
+                  on pr.channel = q.channel and pr.order_ref = q.order_ref
+                 and pr.done > 0 and pr.updated_at > now() - cast(:hold as interval)
                 where (:channel = '' or lower(q.channel) = :channel) and (:status = '' or q.status = :status) and {extra}
                 order by q.placed_at asc nulls last, q.channel, q.order_ref
                 {lim_sql}
@@ -1646,6 +1699,13 @@ def order_queue(
         else:
             fulfil = {"kind": "warehouse", "source": wh_name, "po_number": None, "po_pending": False}
         claimer, claimer_email = _person(r.claimed_by)
+        progress = None
+        if r.prog_by:  # scans were saved on this order: show how far it got, and who is holding it while nobody has it open
+            pname, pemail = _person(r.prog_by)
+            progress = {
+                "done": int(r.prog_done or 0), "total": int(r.prog_total or 0), "by": pname, "by_email": pemail,
+                "paused": r.claimed_by is None, "mine": r.prog_by == me, "at": r.prog_at,
+            }
         items.append(
             {
                 "channel": r.channel,
@@ -1661,6 +1721,7 @@ def order_queue(
                 "attention": flags.get(r.web_id, []) if r.web_id else [],
                 "claimed_by": claimer,
                 "claimed_by_email": claimer_email,
+                "pick_progress": progress,
                 "fulfillment": fulfil,
                 "drop_ship": ds_stage.get(_job_prefix(r.channel) + str(r.order_ref)),
                 "urgent": k in urgent,
@@ -1824,10 +1885,138 @@ def _holder(db: Session, body: ClaimIn) -> Optional[str]:
 def claim_order(body: ClaimIn, db: Session = Depends(get_db), user: AuthUser = Depends(current_user)):
     """Open an order for picking: it now shows \"being picked by me\" to everyone else."""
     _ensure_claims_table(db)
-    if not _try_claim(db, body, user.email or user.user_id, body.take_over):
+    _ensure_progress_table(db)
+    me = user.email or user.user_id
+    saved = _saved_by_other(db, body, me)
+    if saved:
+        # Someone already picked part of this order: their parts are on their cart, so only an admin may take it over and finish it.
+        who = _person(saved.saved_by)[0] or "Someone"
+        if not body.take_over:
+            raise HTTPException(
+                409,
+                f"{who} has already picked {saved.done} of {saved.total} on this order. "
+                + ("Take it over to finish it." if user.role in ADMIN_ROLES else "Ask an admin to take it over."),
+            )
+        if user.role not in ADMIN_ROLES:
+            raise HTTPException(403, f"{who} has already picked part of this order. Only an admin can take it over.")
+        _try_claim(db, body, me, True)
+        db.execute(
+            text("update inventory_pick_progress set saved_by = :me where channel = :c and order_ref = :r"),
+            {"me": me, "c": body.channel, "r": body.order_ref},
+        )
+        db.commit()
+    elif not _try_claim(db, body, me, body.take_over):
         raise HTTPException(409, f"{_holder(db, body) or 'Someone'} is picking this order right now.")
-    name, email = _person(user.email or user.user_id)
+    name, email = _person(me)
     return {"ok": True, "by": name, "by_email": email}
+
+
+def _saved_by_other(db: Session, body: "ClaimIn", me: str):
+    """Scans somebody else saved on this order that are still within the hold time (None when there are none)."""
+    return db.execute(
+        text(
+            "select saved_by, done, total from inventory_pick_progress "
+            "where channel = :c and order_ref = :r and saved_by <> :me and done > 0 "
+            f"and updated_at > now() - interval '{PROGRESS_HOLD_HOURS} hours'"
+        ),
+        {"c": body.channel, "r": body.order_ref, "me": me},
+    ).first()
+
+
+class ProgressIn(BaseModel):
+    channel: str = Field(..., min_length=1, max_length=30)
+    order_ref: str = Field(..., min_length=1, max_length=100)
+    data: dict = Field(default_factory=dict)  # what the screen needs to put the scans back (the screen decides the shape)
+    done: int = Field(0, ge=0, le=100000)
+    total: int = Field(0, ge=0, le=100000)
+
+
+@router.get("/pick-progress")
+@needs("inventory.ship")
+def get_pick_progress(channel: str, order_ref: str, db: Session = Depends(get_db), user: AuthUser = Depends(current_user)):
+    """The scans saved on an order, or progress = null. Saved scans older than the hold time are still returned, so a pick
+    that was left overnight is not lost; they just no longer keep other people out (see claim_order)."""
+    _ensure_progress_table(db)
+    r = db.execute(
+        text(
+            "select saved_by, data, done, total, updated_at from inventory_pick_progress "
+            "where channel = :c and order_ref = :r and done > 0"
+        ),
+        {"c": channel, "r": order_ref},
+    ).first()
+    if not r:
+        return {"progress": None}
+    name, email = _person(r.saved_by)
+    return {
+        "progress": {
+            "data": r.data, "done": r.done, "total": r.total, "by": name, "by_email": email,
+            "mine": r.saved_by == (user.email or user.user_id), "at": r.updated_at,
+        }
+    }
+
+
+@router.post("/pick-progress")
+@needs("inventory.ship")
+def save_pick_progress(body: ProgressIn, db: Session = Depends(get_db), user: AuthUser = Depends(current_user)):
+    """Save the scans so far (called after each scan). done = 0 means nothing is picked, so the saved copy is dropped."""
+    _ensure_claims_table(db)
+    _ensure_progress_table(db)
+    me = user.email or user.user_id
+    if len(json.dumps(body.data)) > 200_000:
+        raise HTTPException(413, "Too much to save for one order")
+    other_live = db.execute(
+        text(
+            "select claimed_by from inventory_order_claims where channel = :c and order_ref = :r and claimed_by <> :me "
+            f"and heartbeat_at > now() - interval '{CLAIM_MINUTES} minutes'"
+        ),
+        {"c": body.channel, "r": body.order_ref, "me": me},
+    ).scalar()
+    if other_live:
+        raise HTTPException(409, f"{_person(other_live)[0] or 'Someone'} has this order now, so your scans were not saved.")
+    mine_claim = db.execute(
+        text("select 1 from inventory_order_claims where channel = :c and order_ref = :r and claimed_by = :me"),
+        {"c": body.channel, "r": body.order_ref, "me": me},
+    ).first()
+    if not mine_claim and _saved_by_other(db, ClaimIn(channel=body.channel, order_ref=body.order_ref), me):
+        raise HTTPException(409, "Somebody else's saved scans are on this order, so yours were not saved.")
+    if body.done == 0:
+        db.execute(
+            text("delete from inventory_pick_progress where channel = :c and order_ref = :r"),
+            {"c": body.channel, "r": body.order_ref},
+        )
+    else:
+        db.execute(
+            text(
+                "insert into inventory_pick_progress (channel, order_ref, saved_by, data, done, total, updated_at) "
+                "values (:c, :r, :me, cast(:d as jsonb), :done, :total, now()) "
+                "on conflict (channel, order_ref) do update set saved_by = excluded.saved_by, data = excluded.data, "
+                "done = excluded.done, total = excluded.total, updated_at = now()"
+            ),
+            {"c": body.channel, "r": body.order_ref, "me": me, "d": json.dumps(body.data), "done": body.done, "total": body.total},
+        )
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/pick-progress/clear")
+@needs("inventory.ship")
+def clear_pick_progress(body: ClaimIn, db: Session = Depends(get_db), user: AuthUser = Depends(current_user)):
+    """Start over: throw the saved scans of this order away. Only the person who has the order open (or an admin) can."""
+    _ensure_claims_table(db)
+    _ensure_progress_table(db)
+    me = user.email or user.user_id
+    mine = db.execute(
+        text("select 1 from inventory_order_claims where channel = :c and order_ref = :r and claimed_by = :me"),
+        {"c": body.channel, "r": body.order_ref, "me": me},
+    ).first()
+    if not mine and user.role not in ADMIN_ROLES:
+        raise HTTPException(403, "Open the order first, then start over.")
+    db.execute(
+        text("delete from inventory_pick_progress where channel = :c and order_ref = :r"),
+        {"c": body.channel, "r": body.order_ref},
+    )
+    db.commit()
+    return {"ok": True}
 
 
 @router.post("/claims/heartbeat")
@@ -2106,6 +2295,7 @@ def ship(body: ShipIn, db: Session = Depends(get_db), user: AuthUser = Depends(c
         if order:
             picked_note += " (order fully picked)" if fully_picked else " (partial pick)"
             order_activity.log_action(db, user, "picked", "Website", order.order_number, picked_note)
+            _drop_progress(db, "Website", order.order_number)  # the scans are committed now, nothing is left to resume
         else:
             order_activity.log_action(db, user, "picked", "Amazon" if ref_amazon else "eBay", (body.reference or "").strip(), picked_note)
         db.commit()
@@ -2358,6 +2548,7 @@ def cancel_order(
             {"by": user.email, "why": (body.reason or "").strip() or None, "id": order.id},
         )
         order_activity.log_action(db, user, "cancelled", "Website", order.order_number, (body.reason or "").strip() or None)
+        _drop_progress(db, "Website", order.order_number)
         db.commit()
         return {
             "ok": True,

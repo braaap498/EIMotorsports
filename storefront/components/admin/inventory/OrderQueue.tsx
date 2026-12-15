@@ -40,6 +40,8 @@ type Row = {
   attention: string[];
   claimed_by: string | null; // the person's name
   claimed_by_email: string | null; // shown under the name
+  /** scans saved on this order: how far it got, who made them, and whether nobody has it open right now (paused) */
+  pick_progress: { done: number; total: number; by: string | null; by_email: string | null; paused: boolean; mine: boolean; at: string } | null;
   fulfillment: { kind: "dropship" | "warehouse" | "undecided"; source: string; po_number: number | null; po_pending: boolean };
   urgent: boolean; // waiting for a person to decide: drop ship or our own stock
   urgent_reasons: string[];
@@ -302,6 +304,17 @@ export default function OrderQueue({ active }: { active: boolean }) {
       return;
     }
     if (r.urgent && !takeOver && !window.confirm(`This order is URGENT and still waiting for a decision (drop ship or our own stock).\n\nOpen it anyway?`)) return;
+    // Somebody already picked part of this order: their parts are on their cart, so only an admin takes it over, and carries on from their scans.
+    const pp = r.pick_progress;
+    if (pp && !pp.mine && !takeOver) {
+      const who = pp.by ?? "Someone";
+      if (!isAdmin) {
+        setMsg(`${who} has already picked ${pp.done} of ${pp.total} on order ${r.order_ref}. Ask an admin to take it over.`);
+        return;
+      }
+      if (!window.confirm(`${who} has already picked ${pp.done} of ${pp.total} on this order${pp.paused ? " and paused it" : " and has it open now"}.\n\nTake it over and finish it? Their scans are kept, so you carry on from ${pp.done} of ${pp.total}.`)) return;
+      takeOver = true;
+    }
     try {
       const c = await api<{ ok: boolean; by?: string }>("/inventory/claims", {
         method: "POST",
@@ -312,7 +325,10 @@ export default function OrderQueue({ active }: { active: boolean }) {
       setReloadKey(0);
       setOpen(r);
     } catch (e) {
-      if (e instanceof ApiError && e.status === 409 && !takeOver) {
+      if (e instanceof ApiError && e.status === 409 && !takeOver && !isAdmin && errMsg(e).includes("already picked")) {
+        setMsg(errMsg(e)); // the list was out of date: the order has saved scans now
+        void load();
+      } else if (e instanceof ApiError && e.status === 409 && !takeOver) {
         if (window.confirm(`${errMsg(e)} Open it anyway and take it over?`)) await openRow(r, true);
         else void load();
       } else {
@@ -438,7 +454,7 @@ export default function OrderQueue({ active }: { active: boolean }) {
     <div className="space-y-3">
       <p className="text-xs text-gray-500">
         Every order waiting to be picked or shipped, from all sales channels, oldest first. The filter narrows the list to orders already shipped on the channel but not picked, orders not shipped and not picked, or orders picked but not shipped. Click an order, or scan its
-        order number, to work on it. <strong>Being picked by</strong> shows who already has an order open. <strong>Fulfillment source</strong> shows
+        order number, to work on it. <strong>Being picked by</strong> shows who already has an order open. If they scanned some parts and left, it stays held in their name with how many parts are picked (paused), for 12 hours after their last scan; only an admin can take it over and finish it. <strong>Fulfillment source</strong> shows
         whether the parts come from one of our warehouses or from a drop ship.
       </p>
       {msg && <Notice kind="error">{msg}</Notice>}
@@ -690,12 +706,19 @@ export default function OrderQueue({ active }: { active: boolean }) {
                     )}
                   </td>
                   <td className="px-3 py-2">
-                    {r.claimed_by ? (
+                    {r.claimed_by || r.pick_progress ? (
                       <>
-                        <div className="break-words" title={r.claimed_by}>
-                          <Badge tone="amber">{r.claimed_by}</Badge>
+                        <div className="break-words" title={r.claimed_by ?? r.pick_progress?.by ?? ""}>
+                          <Badge tone="amber">{r.claimed_by ?? r.pick_progress?.by ?? "Someone"}</Badge>
                         </div>
-                        {r.claimed_by_email && <div className="break-all text-xs text-gray-500" title={r.claimed_by_email}>{r.claimed_by_email}</div>}
+                        {(r.claimed_by_email ?? r.pick_progress?.by_email) && (
+                          <div className="break-all text-xs text-gray-500" title={r.claimed_by_email ?? r.pick_progress?.by_email ?? ""}>{r.claimed_by_email ?? r.pick_progress?.by_email}</div>
+                        )}
+                        {r.pick_progress && (
+                          <div className="mt-1 text-xs font-medium text-amber-800">
+                            {r.pick_progress.done} of {r.pick_progress.total} parts picked{r.pick_progress.paused ? " · paused" : ""}
+                          </div>
+                        )}
                       </>
                     ) : (
                       <span className="text-gray-400">—</span>
