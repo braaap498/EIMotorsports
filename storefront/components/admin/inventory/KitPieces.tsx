@@ -2,9 +2,11 @@
 // Shared by WebOrderShip (website) and ScanSession (eBay / Amazon / other): a KIT is picked piece by piece.
 // A kit counts as picked only when EVERY piece is done: scanned (barcode), entered manually (the part is found by EI SKU / catalog SKU /
 // manufacturer # / label and confirmed, see ManualPick) or replaced by an approved alternative ("Select alternative"). Alternatives exist for kits only, never for single parts.
+// A piece with no approved alternative (or not the right one) can search for any single part here: choosing it saves it as an approved 1-for-1 alternative, then uses it.
 import { useState } from "react";
-import { api } from "../../../lib/adminApi";
-import { Badge, btn2Cls } from "../ui";
+import { api, ApiError, errMsg } from "../../../lib/adminApi";
+import { Badge, Notice, btn2Cls } from "../ui";
+import ProductPicker, { type PickRow } from "./ProductPicker";
 
 export type Alt = { id: number; product_id: number; sku: string; title: string; qty_ratio: number; pieces_per_unit?: number; quantity_on_hand: number };
 export type Stock = { id: number; sku: string; title: string; quantity_on_hand: number; alternatives: Alt[] };
@@ -76,8 +78,49 @@ export default function KitPieceList({
   kitSku: string; kitTitle: string; kitId: number; units: number; parts: Part[]; prog: KitProg; onChange: (next: KitProg) => void;
 }) {
   const [open, setOpen] = useState<number | null>(null); // the piece whose alternatives are being chosen
+  const [searchFor, setSearchFor] = useState<number | null>(null); // the piece whose "search for another part" box is open
+  const [altErr, setAltErr] = useState("");
+  const [altBusy, setAltBusy] = useState(false);
   const set = (id: number, s: PieceState) => onChange({ ...prog, [id]: s });
   const done = kitDone(parts, units, prog);
+
+  /** A part found by search is used for the rest of this piece. If it is not an approved alternative yet it is saved as one first (1-for-1),
+   *  because the server only lets a pick swap in an approved alternative. */
+  async function useSearched(p: Part, s: PieceState, need: number, r: PickRow) {
+    setAltErr("");
+    const name = p.lead_number ?? p.part_number;
+    const orig = p.stock[0];
+    if (!orig) return setAltErr("This piece has no matching single-part product, so an alternative cannot be set up for it here.");
+    if (p.stock.some((x) => x.id === r.id)) return setAltErr("That is the original part. Scan it, or choose a different part.");
+    if (s.alt && s.alt.product_id !== r.id) return setAltErr(`This piece already uses alternative ${s.alt.sku}. Use one alternative per piece (Undo to change it).`);
+    if ((r.quantity_on_hand ?? 0) <= 0) return setAltErr(`${r.sku} has none in stock.`);
+    const known = p.stock.some((x) => x.alternatives.some((a) => a.product_id === r.id));
+    if (
+      !known &&
+      !window.confirm(
+        `Use ${r.sku} (${r.title}) in place of ${name}?\n\nIt will be saved as an approved 1-for-1 alternative for ${name}, in every kit that uses it, and its stock will count toward those kits. Only do this if it fits the same machine.`
+      )
+    )
+      return;
+    if (!known) {
+      setAltBusy(true);
+      try {
+        await api("/inventory/alternatives", { method: "POST", body: { product_a: orig.id, product_b: r.id, qty_ratio: 1 } });
+      } catch (e) {
+        // 409 = the two are already alternatives (the list on screen was out of date): fine, carry on
+        if (!(e instanceof ApiError && e.status === 409)) {
+          setAltErr(errMsg(e));
+          return;
+        }
+      } finally {
+        setAltBusy(false);
+      }
+    }
+    set(p.kit_part_id, { ...s, alt: { product_id: r.id, sku: r.sku, title: r.title }, altGot: s.altGot + Math.max(0, need - s.got - s.altGot) });
+    setOpen(null);
+    setSearchFor(null);
+  }
+
   return (
     <div className={`rounded-lg border p-3 text-sm ${done ? "border-green-300 bg-green-50" : "border-gray-200 bg-white"}`}>
       <div className="mb-2 flex items-center justify-between gap-2">
@@ -117,7 +160,11 @@ export default function KitPieceList({
               {!ok && <div className="mt-1 text-xs text-gray-500">Scan the original or its approved alternative; each scan counts toward this piece.</div>}
               <div className="mt-1 flex flex-wrap gap-3 text-xs">
                 {!ok && (
-                  <button type="button" className="font-medium underline" onClick={() => setOpen(open === p.kit_part_id ? null : p.kit_part_id)}>
+                  <button type="button" className="font-medium underline" onClick={() => {
+                      setOpen(open === p.kit_part_id ? null : p.kit_part_id);
+                      setSearchFor(null);
+                      setAltErr("");
+                    }}>
                     Use an alternative for the rest (no scan)
                   </button>
                 )}
@@ -129,7 +176,7 @@ export default function KitPieceList({
               </div>
               {open === p.kit_part_id && !ok && (
                 <div className="mt-2 space-y-1 rounded border border-gray-200 bg-gray-50 p-2">
-                  {alts.length === 0 && <div className="text-xs text-gray-600">No approved alternative for this piece. Set them up on Inventory → Alternatives.</div>}
+                  {alts.length === 0 && <div className="text-xs text-gray-600">No approved alternative for this piece yet. Search for one below.</div>}
                   {alts.map((a) => (
                     <button
                       key={a.product_id}
@@ -145,6 +192,30 @@ export default function KitPieceList({
                       {a.quantity_on_hand <= 0 ? " (none in stock)" : ""}
                     </button>
                   ))}
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      className="text-xs font-medium underline"
+                      onClick={() => {
+                        setAltErr("");
+                        setSearchFor(searchFor === p.kit_part_id ? null : p.kit_part_id);
+                      }}
+                    >
+                      {searchFor === p.kit_part_id ? "Hide search" : "Search for another part"}
+                    </button>
+                  </div>
+                  {searchFor === p.kit_part_id && (
+                    <div className="space-y-2">
+                      <p className="text-xs text-gray-600">
+                        Pick the part that fits in place of {p.lead_number ?? p.part_number}. If it is not approved yet, it is saved as an approved 1-for-1
+                        alternative (also listed on Inventory → Alternatives) and used for the rest of this piece.
+                      </p>
+                      {altErr && <Notice kind="error">{altErr}</Notice>}
+                      <fieldset disabled={altBusy} className={altBusy ? "opacity-60" : ""}>
+                        <ProductPicker noKits actionLabel="Use" onPick={(r) => void useSearched(p, s, need, r)} />
+                      </fieldset>
+                    </div>
+                  )}
                 </div>
               )}
             </li>
