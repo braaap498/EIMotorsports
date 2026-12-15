@@ -294,10 +294,27 @@ _ACTIVITY_SORTS = {
 }
 
 
+@router.get("/employees")
+@needs("inventory.receive", "inventory.ship", "inventory.barcodes", "inventory.adjust")
+def activity_employees(db: Session = Depends(get_db)):
+    """Everyone who appears in the Employee column of the log (anyone with at least one row), for the employee filter."""
+    rows = db.execute(
+        text("select lower(btrim(user_email)) as email from order_activity where nullif(btrim(user_email), '') is not null group by 1")
+    ).all()
+    names = _names()
+    items = [
+        {"email": r.email, "employee": names.get(r.email) or (r.email.split("@")[0] or r.email)}
+        for r in rows
+    ]
+    items.sort(key=lambda i: (i["employee"].lower(), i["email"]))
+    return {"items": items}
+
+
 @router.get("")
 @needs("inventory.receive", "inventory.ship", "inventory.barcodes", "inventory.adjust")
 def activity(
     q: Optional[str] = Query(None, max_length=100),
+    employee: Optional[str] = Query(None, max_length=200),
     action: Optional[str] = Query(None, max_length=30),
     channel: Optional[str] = Query(None, max_length=20),
     date_from: str = Query("", max_length=10),
@@ -309,6 +326,7 @@ def activity(
     db: Session = Depends(get_db),
 ):
     """Newest first unless sort / dir say otherwise. q matches the EIO number, the channel's own order number, or the employee's email.
+    employee (an email from /employees) keeps only that person's rows.
     date_from / date_to (YYYY-MM-DD, both days included) keep only what happened between them."""
     if action and action not in ACTIONS:
         raise HTTPException(400, "Unknown action")
@@ -317,6 +335,10 @@ def activity(
     if term:
         params["q"] = f"%{term.replace('%', '').replace('_', '')}%"
         where.append(f"({_EIO_SQL} ilike :q or a.eio_number ilike :q or a.order_ref ilike :q or a.user_email ilike :q or a.detail ilike :q)")
+    emp = (employee or "").strip().lower()
+    if emp:  # exactly one person from the Employee column (their email), not a text match on the details
+        where.append("lower(btrim(a.user_email)) = :emp")
+        params["emp"] = emp
     if action:
         where.append("a.action = :action")
         params["action"] = action

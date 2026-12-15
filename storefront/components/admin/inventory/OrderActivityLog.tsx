@@ -19,6 +19,7 @@ type Row = {
 };
 
 type SortKey = "date" | "employee" | "action" | "eio" | "channel" | "order" | "detail";
+type Emp = { email: string; employee: string };
 const LIMIT = 50;
 const TONE: Record<string, "gray" | "green" | "amber" | "blue"> = {
   picked: "blue",
@@ -35,6 +36,8 @@ export default function OrderActivityLog({ active }: { active: boolean }) {
   const [q, setQ] = useState("");
   const [action, setAction] = useState("");
   const [channel, setChannel] = useState("");
+  const [employee, setEmployee] = useState("");
+  const [emps, setEmps] = useState<Emp[]>([]);
   const [fFrom, setFFrom] = useState("");
   const [fTo, setFTo] = useState("");
   const [offset, setOffset] = useState(0);
@@ -51,6 +54,7 @@ export default function OrderActivityLog({ active }: { active: boolean }) {
     if (q.trim()) p.set("q", q.trim());
     if (action) p.set("action", action);
     if (channel) p.set("channel", channel);
+    if (employee) p.set("employee", employee);
     if (fFrom) p.set("date_from", fFrom);
     if (fTo) p.set("date_to", fTo);
     if (sort.key) {
@@ -67,12 +71,20 @@ export default function OrderActivityLog({ active }: { active: boolean }) {
       })
       .catch((e) => my === seq.current && setError(errMsg(e)))
       .finally(() => my === seq.current && setLoading(false));
-  }, [q, action, channel, fFrom, fTo, sort.key, sort.dir, offset]);
+  }, [q, action, channel, employee, fFrom, fTo, sort.key, sort.dir, offset]);
 
   const onSort = (k: SortKey) => {
     toggle(k);
     setOffset(0);
   };
+
+  // The employee list is only the people who appear in the Employee column.
+  useEffect(() => {
+    if (!active) return;
+    api<{ items: Emp[] }>("/inventory/activity/employees")
+      .then((r) => setEmps(r.items))
+      .catch(() => {});
+  }, [active]);
 
   // Typing in the search box waits a moment so it does not ask the server on every key.
   useEffect(() => {
@@ -122,6 +134,21 @@ export default function OrderActivityLog({ active }: { active: boolean }) {
           <option value="Website">Website</option>
           <option value="eBay">eBay</option>
           <option value="Amazon">Amazon</option>
+        </select>
+        <select
+          className={`${inputCls} w-52`}
+          value={employee}
+          onChange={(e) => {
+            setEmployee(e.target.value);
+            setOffset(0);
+          }}
+        >
+          <option value="">All employees</option>
+          {emps.map((e) => (
+            <option key={e.email} value={e.email}>
+              {e.employee}
+            </option>
+          ))}
         </select>
         <label className="text-xs text-gray-500">
           <span className="mb-1 block">From</span>
