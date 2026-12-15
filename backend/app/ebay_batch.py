@@ -578,6 +578,8 @@ def create(body: CreateIn, db: Session = Depends(get_db), user: AuthUser = Depen
                 cnotes = [f"eBay's vehicle list could not be read: {getattr(e, 'detail', None) or getattr(e, 'message', None) or e}"]
             cnotes = list(dict.fromkeys(cnotes))        # the machines of one draft share a name here, so their notes can repeat
             compat = compat[:MAX_COMPAT_ROWS]
+            if not compat:
+                notes.append(f"No compatibility rows. The description's Fits line names {line}, so buyers can still see what it fits.")
             data = {
                 **settings,
                 "title": title, "description": desc, "price": price, "sku": (j.get("custom_label_sku") or "").strip(),

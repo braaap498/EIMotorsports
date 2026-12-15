@@ -438,6 +438,7 @@ export default function OrderQueue({ active }: { active: boolean }) {
               mode="ship-other"
               active={active}
               initialReference={open.order_ref}
+              progressChannel={open.channel === "Amazon" ? "Amazon" : undefined}
               onCommitted={() => {
                 setReloadKey((k) => k + 1);
                 setNeedsShip(true);

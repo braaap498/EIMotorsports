@@ -2298,6 +2298,7 @@ def ship(body: ShipIn, db: Session = Depends(get_db), user: AuthUser = Depends(c
             _drop_progress(db, "Website", order.order_number)  # the scans are committed now, nothing is left to resume
         else:
             order_activity.log_action(db, user, "picked", "Amazon" if ref_amazon else "eBay", (body.reference or "").strip(), picked_note)
+            _drop_progress(db, "Amazon" if ref_amazon else "eBay", (body.reference or "").strip())  # committed: nothing left to resume
         db.commit()
         return {
             "batch_id": str(body.batch_id),

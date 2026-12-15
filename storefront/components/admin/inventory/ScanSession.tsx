@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, ApiError, errMsg } from "../../../lib/adminApi";
+import { api, apiBeacon, ApiError, errMsg } from "../../../lib/adminApi";
 import { Notice, btnCls, btn2Cls, inputCls, Field } from "../ui";
 import { useAccess } from "../AdminAccess";
 import ScanBox from "./ScanBox";
@@ -10,11 +10,16 @@ import EbayDropShip from "./EbayDropShip";
 import { beep, lookupCode, newId, useLines, type Prod } from "./shared";
 import ManualPick from "./ManualPick";
 import { ProductThumb } from "../EbayOrderActions";
-import KitPieceList, { kitDone, kitHasManual, kitSubs, loadKitParts, scanIntoKit, type KitParts, type KitProg } from "./KitPieces";
+import KitPieceList, { kitDone, kitHasManual, kitSubs, loadKitParts, pieceNeed, scanIntoKit, type KitParts, type KitProg } from "./KitPieces";
 
 type ShipItem = { product_id: number; sku: string; custom_label?: string | null; title: string; units: number; is_kit: boolean; thumb?: string | null; bin_location?: string | null };
 
 type Flash = { kind: "success" | "error" | "info"; text: string };
+
+/** What is saved on the server while an eBay / Amazon order is being picked (inventory/pick-progress). */
+type SavedLine = { product: Prod; qty: number; barcodeId: number | null };
+type SavedScans = { lines: SavedLine[]; kitProg: Record<string, KitProg>; manualPids: Record<string, boolean> };
+type SavedProgress = { data: SavedScans; done: number; total: number; by: string | null; at: string; mine: boolean };
 
 /**
  * Receive: scan parts in, then Commit to add them to stock.
@@ -27,6 +32,7 @@ export default function ScanSession({
   initialReference = "",
   onCommitted,
   strict = false,
+  progressChannel,
 }: {
   mode: "receive" | "ship-other";
   active: boolean;
@@ -36,11 +42,14 @@ export default function ScanSession({
   /** eBay open-order screen: shows the order's parts with pictures, accepts only parts that are on the order, and keeps
       Commit locked until every part is scanned (or entered by hand) in full. The order number cannot be changed. */
   strict?: boolean;
+  /** Set for an order opened from the order queue ("eBay" or "Amazon"): the scans are saved as they are made, so leaving the
+      order or refreshing does not lose them, and the queue shows how far the pick got. */
+  progressChannel?: "eBay" | "Amazon";
 }) {
   const { can } = useAccess();
   const receive = mode === "receive";
   const scanRef = useRef<HTMLInputElement>(null);
-  const { lines, add, setQty, remove, clear, units: lineUnits } = useLines();
+  const { lines, add, setQty, remove, clear, setAll, units: lineUnits } = useLines();
   // eBay / Amazon orders: the order's kits are picked piece by piece. A kit counts as picked only when every piece is scanned,
   // entered manually (damaged barcode) or replaced by an approved alternative.
   const [shipItems, setShipItems] = useState<ShipItem[]>([]);
@@ -59,6 +68,14 @@ export default function ScanSession({
   const [flash, setFlash] = useState<Flash | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
+  // saved scans: fetched when the order opens, put back once the order's parts and kit pieces are loaded, then saved after every change
+  const saveOn = !!progressChannel && !receive && !!initialReference;
+  const [savedScans, setSavedScans] = useState<SavedProgress | null | undefined>(undefined); // undefined = not fetched yet
+  const [shipReadyFor, setShipReadyFor] = useState<string | null>(null);
+  const [hydrated, setHydrated] = useState(false);
+  const lastSig = useRef("");
+  const pendingSave = useRef<{ sig: string; body: Record<string, unknown> } | null>(null);
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const focus = () => setTimeout(() => scanRef.current?.focus(), 0);
   useEffect(() => {
@@ -81,7 +98,21 @@ export default function ScanSession({
       setShipItems([]); // an order number we don't know: plain scanning, as before
       setKitParts({});
     }
+    setShipReadyFor(ref.trim());
   }, []);
+
+  // The scans saved on this order, fetched once when it opens.
+  useEffect(() => {
+    if (!saveOn) return;
+    let live = true;
+    api<{ progress: SavedProgress | null }>(`/inventory/pick-progress?channel=${progressChannel}&order_ref=${encodeURIComponent(initialReference)}`)
+      .then((r) => live && setSavedScans(r.progress))
+      .catch(() => live && setSavedScans(null)); // the order still opens; it just starts with no saved scans
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [saveOn, progressChannel, initialReference]);
   useEffect(() => {
     if (receive) return;
     setKitProg({}); // a different order number: the kit progress belongs to the old one
@@ -171,6 +202,170 @@ export default function ScanSession({
   const orderComplete = shipItems.length > 0 && doneCount === shipItems.length && !offOrder;
   const blocked = strict && !receive && !orderComplete;
 
+  // How far the pick is, in parts (a kit counts by its pieces): saved with the scans and shown on the order list.
+  const progressTotals = (() => {
+    let d = 0;
+    let t = 0;
+    for (const i of shipItems) {
+      if (isKitItem(i)) {
+        const prog = kitProg[i.product_id] ?? {};
+        for (const p of kitParts[i.product_id]) {
+          const need = pieceNeed(p, i.units);
+          const st = prog[p.kit_part_id];
+          t += need;
+          d += Math.min(need, (st?.got ?? 0) + (st?.altGot ?? 0));
+        }
+      } else {
+        t += i.units;
+        d += Math.min(i.units, qtyOf(i.product_id));
+      }
+    }
+    return { d, t };
+  })();
+  const saving = saveOn && reference.trim() === initialReference.trim();
+
+  // Once the order's parts and kit pieces are loaded, put the saved scans back (and only then start saving, so nothing is overwritten).
+  useEffect(() => {
+    if (!saveOn || hydrated || savedScans === undefined || shipReadyFor !== initialReference.trim()) return;
+    if (savedScans) {
+      let dropped = false;
+      const keptLines: SavedLine[] = [];
+      for (const l of savedScans.data.lines ?? []) {
+        const item = shipItems.find((i) => i.product_id === l.product?.id);
+        if (!item || isKitItem(item)) {
+          dropped = true;
+          continue;
+        }
+        const q = Math.min(Number(l.qty) || 0, item.units);
+        if (q < Number(l.qty)) dropped = true;
+        if (q > 0) keptLines.push({ product: l.product, qty: q, barcodeId: l.barcodeId ?? null });
+      }
+      const keptKit: Record<number, KitProg> = {};
+      for (const [k, prog] of Object.entries(savedScans.data.kitProg ?? {})) {
+        const item = shipItems.find((i) => i.product_id === Number(k));
+        const parts = kitParts[Number(k)];
+        if (!item || !parts) {
+          dropped = true;
+          continue;
+        }
+        const next: KitProg = {};
+        for (const part of parts) {
+          const st = prog[part.kit_part_id];
+          if (!st) continue;
+          const need = pieceNeed(part, item.units);
+          const got = Math.min(st.got, need);
+          const altGot = Math.min(st.altGot, need - got);
+          if (got < st.got || altGot < st.altGot) dropped = true;
+          if (got + altGot > 0) next[part.kit_part_id] = { ...st, got, altGot, alt: altGot > 0 ? st.alt : null };
+        }
+        if (Object.keys(prog).some((pid) => !parts.some((p) => String(p.kit_part_id) === pid))) dropped = true;
+        if (Object.keys(next).length > 0) keptKit[Number(k)] = next;
+      }
+      const keptManual: Record<number, boolean> = {};
+      for (const k of Object.keys(savedScans.data.manualPids ?? {})) if (keptLines.some((l) => l.product.id === Number(k))) keptManual[Number(k)] = true;
+      setAll(keptLines);
+      setKitProg(keptKit);
+      setManualPids(keptManual);
+      let d = 0;
+      let t = 0;
+      for (const i of shipItems) {
+        const parts = kitParts[i.product_id];
+        if (parts?.length) {
+          for (const p of parts) {
+            const need = pieceNeed(p, i.units);
+            const st = keptKit[i.product_id]?.[p.kit_part_id];
+            t += need;
+            d += Math.min(need, (st?.got ?? 0) + (st?.altGot ?? 0));
+          }
+        } else {
+          t += i.units;
+          d += Math.min(i.units, keptLines.find((l) => l.product.id === i.product_id)?.qty ?? 0);
+        }
+      }
+      // when something was dropped, the cleaned copy is saved again by the effect below
+      lastSig.current = dropped ? "" : JSON.stringify({ channel: progressChannel, order_ref: initialReference.trim(), data: { lines: keptLines, kitProg: keptKit, manualPids: keptManual }, done: d, total: t });
+      if (d > 0) {
+        const when = new Date(savedScans.at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+        setFlash({
+          kind: dropped ? "info" : "success",
+          text:
+            `Picking on where it was left: ${d} of ${t} parts picked (saved ${savedScans.mine ? "by you" : `by ${savedScans.by ?? "someone"}`}, ${when}). Press Clear everything to start over.` +
+            (dropped ? " Some saved scans no longer match the order and were dropped." : ""),
+        });
+      }
+    } else {
+      lastSig.current = "none"; // nothing saved and nothing scanned yet: no need to save an empty order
+    }
+    setHydrated(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [saveOn, hydrated, savedScans, shipReadyFor, shipItems, kitParts]);
+
+  function flushSave() {
+    const l = pendingSave.current;
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+    if (!l) return;
+    pendingSave.current = null;
+    lastSig.current = l.sig;
+    api("/inventory/pick-progress", { method: "POST", body: l.body }).catch((e) => {
+      lastSig.current = "";
+      setFlash({ kind: "error", text: `Your scans could not be saved: ${errMsg(e)}` });
+    });
+  }
+
+  // Save the scans after every change (a short pause first, so a quick run of scans is one save).
+  useEffect(() => {
+    if (!saving || !hydrated || shipItems.length === 0) return;
+    const body = {
+      channel: progressChannel as string,
+      order_ref: initialReference.trim(),
+      data: { lines, kitProg, manualPids },
+      done: progressTotals.d,
+      total: progressTotals.t,
+    };
+    const sig = JSON.stringify(body);
+    if (sig === lastSig.current || (body.done === 0 && lastSig.current === "none")) return;
+    pendingSave.current = { sig, body };
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(flushSave, 300);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lines, kitProg, manualPids, saving, hydrated, shipItems, progressTotals.d, progressTotals.t]);
+
+  // Leaving the screen (Back to all orders, another tab, a refresh): send whatever was not saved yet.
+  useEffect(
+    () => () => {
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+      const l = pendingSave.current;
+      if (l) apiBeacon("/inventory/pick-progress", l.body);
+    },
+    []
+  );
+
+  /** Clear every scan on screen, and the saved copy too. */
+  async function clearAll() {
+    if (saving) {
+      pendingSave.current = null;
+      if (saveTimer.current) {
+        clearTimeout(saveTimer.current);
+        saveTimer.current = null;
+      }
+      try {
+        await api("/inventory/pick-progress/clear", { method: "POST", body: { channel: progressChannel, order_ref: initialReference.trim() } });
+      } catch (e) {
+        setFlash({ kind: "error", text: errMsg(e) });
+        return;
+      }
+      lastSig.current = "none";
+    }
+    clear();
+    setKitProg({});
+    setManualPids({});
+    setFlash({ kind: "info", text: saving ? "Cleared. Nothing is scanned on this order." : "Cleared. Nothing was saved." });
+    focus();
+  }
+
   async function commit() {
     setBusy(true);
     setFlash(null);
@@ -199,6 +394,9 @@ export default function ScanSession({
             ? `Parts committed for ${reference.trim()}. Next: open the eBay label.`
             : `Committed ${units} unit${units === 1 ? "" : "s"} for ${reference.trim()}. NOT FINISHED: enter the tracking number below and press Mark shipped (or go back to cancel).`,
       });
+      pendingSave.current = null; // the server drops the saved scans when the pick is committed
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+      lastSig.current = "none";
       clear();
       setKitProg({});
       setManualPids({});
@@ -211,6 +409,9 @@ export default function ScanSession({
       if (e instanceof ApiError && e.status === 409 && e.message.startsWith("Already saved")) {
         // The first try got through but the answer was lost; don't leave a stale list on screen.
         setFlash({ kind: "success", text: "That batch was already saved the first time. Nothing was added twice." });
+        pendingSave.current = null;
+        if (saveTimer.current) clearTimeout(saveTimer.current);
+        lastSig.current = "none";
         clear();
         setKitProg({});
         setManualPids({});
@@ -464,13 +665,7 @@ export default function ScanSession({
         {(lines.length > 0 || Object.keys(kitProg).length > 0) && !confirming && (
           <button
             className="text-sm underline"
-            onClick={() => {
-              clear();
-              setKitProg({});
-              setManualPids({});
-              setFlash({ kind: "info", text: "Cleared. Nothing was saved." });
-              focus();
-            }}
+            onClick={() => void clearAll()}
           >
             Clear everything
           </button>

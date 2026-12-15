@@ -236,6 +236,7 @@ export default function EbayOrderFlow({
     const body = { channel: "eBay", order_ref: order.ebay_order_id };
     void api("/inventory/activity/pick-skipped", { method: "POST", body }).catch(() => {});
     void api("/inventory/activity/label-opened", { method: "POST", body }).catch(() => {});
+    void api("/inventory/pick-progress/clear", { method: "POST", body }).catch(() => {}); // picking is skipped: any saved scans no longer apply
     setSkipped(true);
   }
 
@@ -323,7 +324,7 @@ export default function EbayOrderFlow({
               </div>
             </Notice>
           )}
-          <ScanSession key={scanKey} mode="ship-other" strict active={active} initialReference={orderRef} onCommitted={() => void load()} />
+          <ScanSession key={scanKey} mode="ship-other" strict active={active} initialReference={orderRef} progressChannel="eBay" onCommitted={() => void load()} />
 
           {toPick.some((l) => l.product_id) && (
             <div className="flex justify-end">

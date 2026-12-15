@@ -81,7 +81,8 @@ export function useLines() {
     setLines((prev) => prev.map((l) => (l.product.id === productId ? { ...l, qty } : l)));
   const remove = (productId: number) => setLines((prev) => prev.filter((l) => l.product.id !== productId));
   const clear = () => setLines([]);
+  const setAll = (next: Line[]) => setLines(next); // put saved lines back (a half-picked order that is opened again)
   const units = lines.reduce((n, l) => n + l.qty, 0);
 
-  return { lines, add, setQty, remove, clear, units };
+  return { lines, add, setQty, remove, clear, setAll, units };
 }
