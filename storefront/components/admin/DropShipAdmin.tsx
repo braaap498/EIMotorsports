@@ -2,6 +2,7 @@
 
 import PiecesBox from "./PiecesBox";
 import ClearableInput from "./ClearableInput";
+import CopyChip from "./CopyChip";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errMsg } from "../../lib/adminApi";
 import { Badge, Notice, Pager, btnCls, btn2Cls, inputCls } from "./ui";
@@ -495,11 +496,11 @@ function ProductsTab({ avail, setMsg }: { avail: Avail | null; setMsg: (m: { kin
                 <span className="min-w-0 flex-1">
                   <span className="block font-medium">{it.title}</span>
                   <span className="block text-xs text-gray-500">
-                    <span className="cursor-text select-text" onClick={(e) => e.stopPropagation()}>{it.sku}</span>
+                    {it.sku && <CopyChip text={it.sku} tone="blue" />}
                     {it.custom_label && (
                       <>
-                        {" · "}
-                        <span className="cursor-text select-text break-all" onClick={(e) => e.stopPropagation()}>{it.custom_label}</span>
+                        {" "}
+                        <CopyChip text={it.custom_label} tone="violet" />
                       </>
                     )}
                     {" "}· E&I warehouse {it.on_hand} · distributor {it.distributor}{typeof it.distributor_usable === "number" && it.distributor_usable !== it.distributor ? ` (${it.distributor_usable} usable after the safety margin)` : ""}
@@ -514,12 +515,19 @@ function ProductsTab({ avail, setMsg }: { avail: Avail | null; setMsg: (m: { kin
               {isOpen && (
                 <div className="space-y-2 border-t border-gray-100 p-3">
                   {n === 0 && it.listings.length > 0 && <p className="text-xs text-gray-500">All of this product&rsquo;s eBay listings have ended, so there is nothing to tick.</p>}
-                  {it.listings.map((l) => { const hit = matchesItem(l.item_id, applied); return l.active === false ? (
-                    <div key={l.listing_id} data-search-hit={hit ? "" : undefined} className={`text-gray-500 ${hit ? "rounded bg-yellow-100 px-2 py-1 ring-2 ring-yellow-400" : ""}`}>
+                  {n > 0 && (
+                    <div className="-mx-2 hidden gap-x-4 px-2 text-[11px] font-semibold uppercase tracking-wide text-gray-400 sm:grid sm:grid-cols-[minmax(0,1fr)_15rem_12rem]">
+                      <span>Listing</span>
+                      <span>Pieces per sale</span>
+                      <span>On eBay now</span>
+                    </div>
+                  )}
+                  {it.listings.map((l, i) => { const hit = matchesItem(l.item_id, applied); const zebra = i % 2 === 1 ? "bg-gray-100" : "bg-white"; return l.active === false ? (
+                    <div key={l.listing_id} data-search-hit={hit ? "" : undefined} className={`-mx-2 rounded px-2 py-1.5 text-gray-500 ${hit ? "bg-yellow-100 ring-2 ring-yellow-400" : zebra}`}>
                       {l.store} · item <ItemLink id={l.item_id} hit={hit} />{l.title ? ` · ${l.title}` : ""} · <Badge tone="gray">{l.status ?? "ended"}</Badge> (no Drop ship tick: the listing is not live)
                     </div>
                   ) : (
-                    <div key={l.listing_id} data-search-hit={hit ? "" : undefined} className={`grid grid-cols-1 items-center gap-x-4 gap-y-1 sm:min-h-[3rem] sm:grid-cols-[minmax(0,1fr)_15rem_12rem] ${hit ? "-mx-2 rounded bg-yellow-100 px-2 py-1 ring-2 ring-yellow-400" : ""}`}>
+                    <div key={l.listing_id} data-search-hit={hit ? "" : undefined} className={`grid grid-cols-1 items-center gap-x-4 gap-y-1 sm:min-h-[3rem] sm:grid-cols-[minmax(0,1fr)_15rem_12rem] -mx-2 rounded px-2 py-1.5 ${hit ? "bg-yellow-100 ring-2 ring-yellow-400" : `${zebra} hover:bg-sky-100`}`}>
                       <label className="flex items-center gap-2">
                         <input type="checkbox" checked={l.dropship_ok} disabled={busy || (!it.has_distributor && !l.dropship_ok)} title={!it.has_distributor && !l.dropship_ok ? "No Automatic Distributors part is linked to this product" : ""} onChange={(e) => void tickListing(l, e.target.checked)} />
                         <span>
