@@ -396,6 +396,9 @@ def _remember_brand(db: Session, product_id: int, brand: str) -> None:
 _MPN_NAMES = {"manufacturer part number", "mpn", "mfr part number", "manufacturer part no", "manufacturer part #"}
 
 
+NO_MPN = "Does Not Apply"
+
+
 def _is_mpn_name(name: str) -> bool:
     return " ".join(str(name or "").lower().split()) in _MPN_NAMES
 
@@ -425,6 +428,9 @@ def _specifics_of(db: Session, product_id: int, brand: str, mpn: str, show_mpn: 
         specs.insert(0, {"name": "Brand", "values": [brand]})   # Brand is always the first row
     if show_mpn and mpn and "manufacturer part number" not in have and len(mpn) <= 65:
         specs.append({"name": "Manufacturer Part Number", "values": [mpn]})
+    if not show_mpn and not any(_is_mpn_name(s["name"]) for s in specs):
+        # many eBay categories require this specific; "Does Not Apply" satisfies eBay (error 21919303) without putting our part number on the listing
+        specs.append({"name": "Manufacturer Part Number", "values": [NO_MPN]})
     return specs[:100]
 
 

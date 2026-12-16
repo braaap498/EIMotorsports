@@ -740,7 +740,11 @@ def _item_xml(d: dict, qty: int) -> str:
     if pl:
         parts.append(f"<ProductListingDetails>{pl}</ProductListingDetails>")
     parts.append("<PictureDetails>" + "".join(f"<PictureURL>{escape(u)}</PictureURL>" for u in d["photos"]) + "</PictureDetails>")
-    specs = d.get("item_specifics") or []
+    specs = list(d.get("item_specifics") or [])
+    if d.get("show_mpn") is False and not any(" ".join(str(s.get("name") or "").lower().split()) in
+                                              ("manufacturer part number", "mpn", "mfr part number", "manufacturer part no", "manufacturer part #") for s in specs):
+        # drafts made without our part number (batch listings) still answer the category's required MPN specific, so eBay does not refuse them (21919303)
+        specs.append({"name": "Manufacturer Part Number", "values": ["Does Not Apply"]})
     if specs:
         parts.append(
             "<ItemSpecifics>" + "".join(
