@@ -817,10 +817,19 @@ def choose_category(copy_id: int, body: CategoryIn, db: Session = Depends(get_db
     v._tree_of[cid] = body.tree
     compat_note = ""
     try:
-        rows, notes = v.convert_with_ebay(db, r.product_id, cid)
-        d["compat"], d["compat_notes"] = rows, notes
-        d.pop("compat_edited", None)
-        compat_note = f"{len(rows)} compatible vehicle rows were made again from our fitment for this category."
+        if d.get("batch_id") and d.get("machine_model_ids"):
+            # a batch draft is for its own machine(s): make its rows again for the new category from those machines only, never the product's whole fitment
+            from app.ebay_batch import remake_draft_compat
+            row_note = next((str(x.get("notes") or "").strip() for x in (d.get("compat") or []) if str(x.get("notes") or "").strip()), "")
+            rows, notes = remake_draft_compat(db, r.product_id, cid, [int(x) for x in d["machine_model_ids"]], row_note)
+            d["compat"], d["compat_notes"] = rows, notes
+            d["compat_edited"] = True
+            compat_note = f"{len(rows)} compatible vehicle rows were made again for this category, for this draft's machine only."
+        else:
+            rows, notes = v.convert_with_ebay(db, r.product_id, cid)
+            d["compat"], d["compat_notes"] = rows, notes
+            d.pop("compat_edited", None)
+            compat_note = f"{len(rows)} compatible vehicle rows were made again from our fitment for this category."
     except Exception as e:
         db.rollback()
         d["compat"], d["compat_notes"] = [], []

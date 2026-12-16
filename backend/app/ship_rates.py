@@ -170,7 +170,7 @@ def _fail(reason: str, **extra) -> dict:
     return {"ok": False, "reason": reason, **extra}
 
 
-def quote(db: Session, product_id: int, zone: int = 8, margin: float = 1.0) -> dict:
+def quote(db: Session, product_id: int, zone: int = 8, margin: float = 1.0, percent: float = 0.0) -> dict:
     ensure_tables(db)
     p = db.execute(text("select weight_oz, length_in, width_in, height_in, list_price from products where id = :p"), {"p": product_id}).first()
     if not p:
@@ -207,10 +207,11 @@ def quote(db: Session, product_id: int, zone: int = 8, margin: float = 1.0) -> d
     out = {
         "ok": True, **base, "billable_lb": lb, "billed_by": "dimensional weight" if dim_lb > actual_lb else "scale weight",
         "ground": ground, "priority_cost": cost["priority"], "express_cost": cost["express"],
-        "margin": margin,
+        "margin": margin, "percent": percent,
     }
     for s in ("priority", "express"):
-        price = _up99(max(cost[s] - ground, 0) + margin)
+        # the upgrade (what the service costs above Ground Advantage, which is the free one), plus the percentage, plus the flat margin
+        price = _up99(max(cost[s] - ground, 0) * (1 + percent / 100) + margin)
         out[s] = f"{price:.2f}"
     out["prices"] = {"priority": out["priority"], "priority_extra": out["priority"], "express": out["express"], "express_extra": out["express"]}
     out["notes"] = notes

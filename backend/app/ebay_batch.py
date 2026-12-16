@@ -401,13 +401,14 @@ class ShipQuoteIn(BaseModel):
     product_id: int
     zone: int = Field(8, ge=1, le=9)
     margin: float = Field(1.0, ge=0, le=100)
+    percent: float = Field(0.0, ge=0, le=500)      # added to each service above the free one (25 = the upgrade costs 25% more)
 
 
 @router.post("/ship-quote")
 def ship_quote(body: ShipQuoteIn, db: Session = Depends(get_db)):
     """The Priority and Express prices for ONE product, worked out from its own weight and box size (see app/ship_rates.py)."""
     from app import ship_rates
-    return ship_rates.quote(db, body.product_id, body.zone, body.margin)
+    return ship_rates.quote(db, body.product_id, body.zone, body.margin, body.percent)
 
 
 @router.get("/ship-rates")
@@ -432,6 +433,44 @@ def ship_rates_import(body: RatesIn, db: Session = Depends(get_db)):
     except ValueError as e:
         raise HTTPException(422, str(e))
     return {**r, **ship_rates.status(db)}
+
+
+def compat_for_members(db: Session, product_id: int, category_id: str, members: list[dict], keys: dict, primary: Optional[dict], row_note: str = "") -> tuple[list[dict], list[str]]:
+    """The compatibility rows of ONE draft: only the machines of this draft (`members`), each sent as the eBay model it was folded into, with its track
+    length as the Submodel when eBay lists it; a machine eBay cannot place is sent under its name without the track length. Never raises."""
+    from app.ebay_vocab import convert_with_ebay
+    use_rows = []
+    for x in members:
+        kx = keys.get(x["model_id"])
+        if x is primary or (kx and kx[2]):
+            use_rows += list(x["rows"])
+        elif kx:
+            pid_ = primary["model_id"] if primary else x["model_id"]
+            soft = "|".join(kx.subs) if kx.subs else None
+            use_rows += [type("R", (), {**dict(r._mapping), "model_id": pid_, "make": kx[0], "model": kx[1], "soft_sub": soft})() for r in x["rows"]]
+        else:
+            pt = parse_track(x["model"])
+            soft = "|".join(pt.subs) if pt.subs else None
+            use_rows += [type("R", (), {**dict(r._mapping), "model": pt.base, "soft_sub": soft})() for r in x["rows"]]
+    compat, cnotes = [], []
+    try:
+        compat, cnotes = convert_with_ebay(db, product_id, category_id, rows=use_rows, row_note=row_note)
+    except Exception as e:
+        db.rollback()
+        cnotes = [f"eBay's vehicle list could not be read: {getattr(e, 'detail', None) or getattr(e, 'message', None) or e}"]
+    return compat[:MAX_COMPAT_ROWS], list(dict.fromkeys(cnotes))    # the machines of one draft share a name here, so their notes can repeat
+
+
+def remake_draft_compat(db: Session, product_id: int, category_id: str, model_ids: list[int], row_note: str = "") -> tuple[list[dict], list[str]]:
+    """A batch draft's compatibility rows made again for another category: still only the machines this draft was made for, not the product's
+    whole fitment."""
+    machines, _ = _machines(_fitment_rows(db, product_id))
+    members = [m for m in machines if m["model_id"] in set(model_ids)]
+    if not members:
+        return [], ["The machines this draft was made for are no longer in the product's fitment, so no compatibility rows were made."]
+    keys = _ebay_group_keys(db, str(category_id), members) if category_id else {}
+    exact = [x for x in members if keys.get(x["model_id"], (0, 0, False, ""))[2]]
+    return compat_for_members(db, product_id, category_id, members, keys, exact[0] if exact else None, row_note)
 
 
 class CreateIn(BaseModel):
@@ -492,7 +531,6 @@ def create(body: CreateIn, db: Session = Depends(get_db), user: AuthUser = Depen
     machines, _ = _machines(_fitment_rows(db, body.product_id))
     want = set(body.model_ids)
     drafted = _drafted_models(db, body.product_id)
-    from app.ebay_vocab import convert_with_ebay
 
     created, skipped, failed = [], [], []
     no_fits_line = False
@@ -556,29 +594,7 @@ def create(body: CreateIn, db: Session = Depends(get_db), user: AuthUser = Depen
             elif not found:
                 desc = add_fit_line(description, line)
                 no_fits_line = True
-            # compat: a folded machine's rows are sent as the eBay model they were folded into, with its track length as the Submodel when eBay
-            # lists it; a machine eBay cannot place is sent under its name without the track length (it may still match eBay's model that way)
-            use_rows = []
-            for x in members:
-                kx = keys.get(x["model_id"])
-                if x is primary or (kx and kx[2]):
-                    use_rows += list(x["rows"])
-                elif kx:
-                    pid_ = primary["model_id"] if primary else x["model_id"]
-                    soft = "|".join(kx.subs) if kx.subs else None
-                    use_rows += [type("R", (), {**dict(r._mapping), "model_id": pid_, "make": kx[0], "model": kx[1], "soft_sub": soft})() for r in x["rows"]]
-                else:
-                    pt = parse_track(x["model"])
-                    soft = "|".join(pt.subs) if pt.subs else None
-                    use_rows += [type("R", (), {**dict(r._mapping), "model": pt.base, "soft_sub": soft})() for r in x["rows"]]
-            compat, cnotes = [], []
-            try:
-                compat, cnotes = convert_with_ebay(db, body.product_id, category_id, rows=use_rows, row_note=body.compat_note)
-            except Exception as e:
-                db.rollback()
-                cnotes = [f"eBay's vehicle list could not be read: {getattr(e, 'detail', None) or getattr(e, 'message', None) or e}"]
-            cnotes = list(dict.fromkeys(cnotes))        # the machines of one draft share a name here, so their notes can repeat
-            compat = compat[:MAX_COMPAT_ROWS]
+            compat, cnotes = compat_for_members(db, body.product_id, category_id, members, keys, primary, body.compat_note)
             if not compat:
                 notes.append(f"No compatibility rows. The description's Fits line names {line}, so buyers can still see what it fits.")
             data = {

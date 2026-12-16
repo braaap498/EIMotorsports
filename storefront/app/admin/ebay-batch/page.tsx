@@ -32,8 +32,8 @@ type BatchRow = { batch_id: string; drafts: number; reviewed: number; listed: nu
 const CHUNK = 25;
 
 // How the shipping prices are worked out, for the whole batch. The prices themselves are worked out PER PRODUCT (from its weight and box size).
-type Ship = { on: boolean; zone: string; margin: string };
-const DEFAULT_SHIP: Ship = { on: true, zone: "8", margin: "1.00" };
+type Ship = { on: boolean; zone: string; margin: string; percent: string };
+const DEFAULT_SHIP: Ship = { on: true, zone: "8", margin: "1.00", percent: "0" };
 type ShipPrices = { priority: string; priorityExtra: string; express: string; expressExtra: string };
 type Quote = {
   ok: boolean; reason?: string; weight_oz?: number; dims?: number[]; billable_lb?: number; billed_by?: string; zone?: number;
@@ -281,6 +281,8 @@ function Choose({ onStart, batches, onDeleteBatch }: { onStart: (plans: Plan[], 
             </select>
             <span className="ml-3">Margin per upgrade ($)</span>
             <input className={`${inputCls} !w-24`} inputMode="decimal" value={ship.margin} onChange={(e) => setShip({ ...ship, margin: e.target.value })} />
+            <span className="ml-3" title="Added to Priority and Express (every service above the free one): the upgrade cost, plus this percentage, plus the margin, rounded up to .99">Add (%) to each upgrade</span>
+            <input className={`${inputCls} !w-20`} inputMode="decimal" value={ship.percent} onChange={(e) => setShip({ ...ship, percent: e.target.value })} />
           </div>
         )}
         {ship.on && <RatesPanel />}
@@ -326,7 +328,8 @@ function BuildProduct({
     if (!ship.on) return;
     let live = true;
     const margin = Number(ship.margin.replace(",", "."));
-    api<Quote>("/ebay-batch/ship-quote", { method: "POST", body: { product_id: plan.id, zone: Number(ship.zone) || 8, margin: Number.isFinite(margin) && margin >= 0 ? margin : 1 } })
+    const percent = Number((ship.percent || "0").replace(",", "."));
+    api<Quote>("/ebay-batch/ship-quote", { method: "POST", body: { product_id: plan.id, zone: Number(ship.zone) || 8, margin: Number.isFinite(margin) && margin >= 0 ? margin : 1, percent: Number.isFinite(percent) && percent >= 0 ? percent : 0 } })
       .then((q) => {
         if (!live) return;
         setQuote(q);
@@ -339,7 +342,7 @@ function BuildProduct({
       })
       .catch((e) => { if (live) setQuote({ ok: false, reason: errMsg(e) }); });
     return () => { live = false; };
-  }, [plan.id, ship.on, ship.zone, ship.margin]);
+  }, [plan.id, ship.on, ship.zone, ship.margin, ship.percent]);
 
   const ids = useMemo(() => [...sel].sort((a, b) => a - b), [sel]);
 
@@ -705,6 +708,7 @@ function Inner() {
     setCarry(c);
     setRest({ running: true, at: 0, total: todo.length, rows: [] });
     const margin = Number(ship.margin.replace(",", "."));
+    const percent = Number((ship.percent || "0").replace(",", "."));
     for (let n = 0; n < todo.length; n++) {
       if (stopRef.current) break;
       const p = todo[n];
@@ -717,7 +721,7 @@ function Inner() {
         } else {
           let shipPrices: { priority: string; priority_extra: string; express: string; express_extra: string } | null = null;
           if (ship.on && !c.useMold) {
-            const q = await api<Quote>("/ebay-batch/ship-quote", { method: "POST", body: { product_id: p.id, zone: Number(ship.zone) || 8, margin: Number.isFinite(margin) && margin >= 0 ? margin : 1 } });
+            const q = await api<Quote>("/ebay-batch/ship-quote", { method: "POST", body: { product_id: p.id, zone: Number(ship.zone) || 8, margin: Number.isFinite(margin) && margin >= 0 ? margin : 1, percent: Number.isFinite(percent) && percent >= 0 ? percent : 0 } });
             if (!q.ok || !q.prices) throw new Error(`Shipping could not be worked out: ${q.reason ?? "unknown reason"}. Make this product by hand.`);
             shipPrices = {
               priority: c.noPriority ? "" : q.prices.priority, priority_extra: c.noPriority ? "" : q.prices.priority_extra,
