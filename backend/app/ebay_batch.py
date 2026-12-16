@@ -653,7 +653,8 @@ def batch(batch_id: str, db: Session = Depends(get_db)):
     rows = db.execute(
         text("select c.id, c.status, c.store, c.new_item_id, c.product_id, p.title as product_title, c.data->>'title' as title, c.data->>'price' as price, "
              "coalesce(jsonb_array_length(case when jsonb_typeof(c.data->'compat') = 'array' then c.data->'compat' else cast('[]' as jsonb) end), 0) as compat_rows, "
-             "c.data->'compat_notes' as notes, c.data->'machine' as machine, c.data->>'batch_reviewed' as reviewed "
+             "c.data->'compat_notes' as notes, c.data->'machine' as machine, c.data->>'batch_reviewed' as reviewed, "
+             "c.data->>'category_id' as category_id, c.data->>'category_name' as category_name "
              "from ebay_listing_copies c left join products p on p.id = c.product_id "
              "where c.data->>'batch_id' = :b order by p.title, c.data->'machine'->>'make', c.data->'machine'->>'model'"), {"b": batch_id}).all()
     if not rows:
@@ -661,7 +662,8 @@ def batch(batch_id: str, db: Session = Depends(get_db)):
     return {"batch_id": batch_id, "drafts": [
         {"id": r.id, "status": r.status, "store": r.store, "new_item_id": r.new_item_id, "product_id": r.product_id,
          "product_title": r.product_title, "title": r.title or "", "price": r.price, "compat_rows": int(r.compat_rows or 0),
-         "notes": r.notes if isinstance(r.notes, list) else [], "machine": r.machine, "reviewed": r.reviewed == "true"} for r in rows]}
+         "notes": r.notes if isinstance(r.notes, list) else [], "machine": r.machine, "reviewed": r.reviewed == "true",
+         "category_id": r.category_id or "", "category_name": r.category_name or ""} for r in rows]}
 
 
 class IdsIn(BaseModel):
@@ -699,3 +701,35 @@ def delete_batch(batch_id: str, db: Session = Depends(get_db)):
         text("delete from ebay_listing_copies where data->>'batch_id' = :b and status = 'draft'"), {"b": batch_id})
     db.commit()
     return {"deleted": r.rowcount, "remaining": _remaining(db, batch_id)}
+
+
+class BatchCategoryIn(BaseModel):
+    copy_ids: list[int] = Field(min_length=1, max_length=50)   # the page sends these in small groups: each draft's compatibility table is made again
+    category_id: str
+    category_name: str = ""
+    tree: str = "0"
+
+
+@router.post("/batch/{batch_id}/category")
+def batch_category(batch_id: str, body: BatchCategoryIn, db: Session = Depends(get_db), user: AuthUser = Depends(require_admin)):
+    """One eBay category for several drafts of this batch. Each draft gets exactly what the single-draft category picker gives it
+    (site, and its compatibility table made again from its own machine). A draft that cannot take it is reported and the rest go on."""
+    from app.ebay_copy import _row
+    from app.ebay_newdraft import apply_category, check_category_choice
+    ok: list[dict] = []
+    failed: list[dict] = []
+    for cid in dict.fromkeys(body.copy_ids):
+        try:
+            r = _row(db, cid)
+            if (r.data or {}).get("batch_id") != batch_id:
+                raise HTTPException(409, "This draft is not in this batch.")
+            clean = check_category_choice(r, body.category_id, body.tree)
+            res = apply_category(db, r, clean, body.category_name, body.tree)
+            ok.append({"id": cid, "note": res["compat_note"]})
+        except HTTPException as e:
+            db.rollback()
+            failed.append({"id": cid, "error": str(e.detail)})
+        except Exception as e:
+            db.rollback()
+            failed.append({"id": cid, "error": str(e)})
+    return {"changed": len(ok), "failed": failed, "notes": [x["note"] for x in ok]}

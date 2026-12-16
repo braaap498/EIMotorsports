@@ -794,27 +794,32 @@ class CategoryIn(BaseModel):
     tree: str = "0"
 
 
-@router.post("/{copy_id}/category")
-def choose_category(copy_id: int, body: CategoryIn, db: Session = Depends(get_db), user: AuthUser = Depends(require_admin)):
-    """Use a category found by the search. Shipping and policies stay as the store's model listing gave them; the eBay site follows
-    the category's tree (eBay Motors categories are listed on the eBayMotors site), and the compatibility table is made again for it."""
+def check_category_choice(r, category_id: str, tree: str) -> str:
+    """Why this draft cannot take a chosen category, or the cleaned category id. Raises 409/400."""
     from app import ebay_vocab as v
-    r = _row(db, copy_id)
     if r.status != "draft":
         raise HTTPException(409, "This draft is already listed.")
     if r.source_item_id:
         raise HTTPException(409, "This draft is a copy of a live listing, so its category is fixed.")
     if not r.store:
         raise HTTPException(409, "Choose the store first, then the category.")
-    cid = body.category_id.strip()
-    if not cid.isdigit() or body.tree not in v.TREES:
+    cid = category_id.strip()
+    if not cid.isdigit() or tree not in v.TREES:
         raise HTTPException(400, "That does not look like an eBay category.")
+    return cid
+
+
+def apply_category(db: Session, r, cid: str, category_name: str, tree: str) -> dict:
+    """Put a chosen category on one draft: the site follows the category's tree, and the compatibility table is made again for it.
+    Shared by the single-draft page and the batch review (one category for many drafts)."""
+    from app import ebay_vocab as v
+    copy_id = r.id
     d = dict(r.data or {})
-    d["category_id"], d["category_name"] = cid, body.category_name.strip()
+    d["category_id"], d["category_name"] = cid, category_name.strip()
     d["category2_id"] = ""
-    d["site"] = "eBayMotors" if body.tree == "100" else "US"
+    d["site"] = "eBayMotors" if tree == "100" else "US"
     d.pop("category_item_id", None)
-    v._tree_of[cid] = body.tree
+    v._tree_of[cid] = tree
     compat_note = ""
     try:
         if d.get("batch_id") and d.get("machine_model_ids"):
@@ -838,3 +843,12 @@ def choose_category(copy_id: int, body: CategoryIn, db: Session = Depends(get_db
                {"d": json.dumps(d), "i": copy_id})
     db.commit()
     return {"category_id": cid, "category_name": d["category_name"], "site": d["site"], "compat_note": compat_note}
+
+
+@router.post("/{copy_id}/category")
+def choose_category(copy_id: int, body: CategoryIn, db: Session = Depends(get_db), user: AuthUser = Depends(require_admin)):
+    """Use a category found by the search. Shipping and policies stay as the store's model listing gave them; the eBay site follows
+    the category's tree (eBay Motors categories are listed on the eBayMotors site), and the compatibility table is made again for it."""
+    r = _row(db, copy_id)
+    cid = check_category_choice(r, body.category_id, body.tree)
+    return apply_category(db, r, cid, body.category_name, body.tree)

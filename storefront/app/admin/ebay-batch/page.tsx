@@ -26,10 +26,13 @@ type CreateResp = {
 type BatchDraft = {
   id: number; status: string; store: string; new_item_id: string | null; product_id: number; product_title: string | null;
   title: string; price: string | null; compat_rows: number; notes: string[]; machine: { make: string; model: string; years: number[] } | null; reviewed: boolean;
+  category_id: string; category_name: string;
 };
+type CatHit = { category_id: string; name: string; path: string; tree: string; motors: boolean };
 type BatchRow = { batch_id: string; drafts: number; reviewed: number; listed: number; last: string | null };
 
 const CHUNK = 25;
+const CAT_CHUNK = 10;
 
 // How the shipping prices are worked out, for the whole batch. The prices themselves are worked out PER PRODUCT (from its weight and box size).
 type Ship = { on: boolean; zone: string; margin: string; percent: string };
@@ -563,6 +566,11 @@ function Review({ batchId }: { batchId: string }) {
   const [sel, setSel] = useState<Set<number>>(new Set());
   const [error, setError] = useState("");
   const [edit, setEdit] = useState<{ id: number; title: string } | null>(null);
+  const [catOpen, setCatOpen] = useState(false);
+  const [catQ, setCatQ] = useState("");
+  const [catHits, setCatHits] = useState<CatHit[] | null>(null);
+  const [catBusy, setCatBusy] = useState("");
+  const [catMsg, setCatMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -598,6 +606,47 @@ function Review({ batchId }: { batchId: string }) {
       await load();
     } catch (e) { setError(errMsg(e)); }
   }
+  async function searchCats() {
+    const q = catQ.trim();
+    if (q.length < 2) return;
+    setCatBusy("search");
+    setCatMsg(null);
+    try {
+      setCatHits((await api<{ categories: CatHit[] }>(`/ebay-draft/categories?q=${encodeURIComponent(q)}`)).categories);
+    } catch (e) {
+      setCatHits(null);
+      setCatMsg({ ok: false, text: errMsg(e) });
+    } finally {
+      setCatBusy("");
+    }
+  }
+  // One category for every selected draft. Each draft's compatibility table is made again for it (from that draft's own machine), so this goes a few drafts at a time.
+  async function applyCat(h: CatHit) {
+    const ids = [...sel];
+    if (!ids.length) return;
+    if (!window.confirm(`Set the category of ${ids.length} draft${ids.length === 1 ? "" : "s"} to ${h.path} (${h.category_id})? Their compatibility tables are made again for it. Nothing on eBay changes.`)) return;
+    setCatMsg(null);
+    let changed = 0;
+    const failed: string[] = [];
+    try {
+      for (let i = 0; i < ids.length; i += CAT_CHUNK) {
+        setCatBusy(`${Math.min(i, ids.length)} of ${ids.length}`);
+        const r = await api<{ changed: number; failed: { id: number; error: string }[] }>(`/ebay-batch/batch/${batchId}/category`, {
+          method: "POST", body: { copy_ids: ids.slice(i, i + CAT_CHUNK), category_id: h.category_id, category_name: h.name, tree: h.tree },
+        });
+        changed += r.changed;
+        for (const f of r.failed) failed.push(`${rows?.find((x) => x.id === f.id)?.title ?? f.id}: ${f.error}`);
+      }
+      setCatHits(null);
+      setCatQ("");
+    } catch (e) {
+      failed.push(errMsg(e));
+    } finally {
+      setCatBusy("");
+      await load();
+    }
+    setCatMsg({ ok: failed.length === 0, text: `Category set to ${h.path} on ${changed} draft${changed === 1 ? "" : "s"}.${failed.length ? ` ${failed.length} failed: ${failed.slice(0, 3).join("; ")}${failed.length > 3 ? "…" : ""}` : ""}` });
+  }
   async function saveTitle() {
     if (!edit) return;
     try {
@@ -626,13 +675,44 @@ function Review({ batchId }: { batchId: string }) {
         <button type="button" className={btn2Cls} onClick={() => setSel(new Set())}>Clear</button>
         <button type="button" className={btn2Cls} disabled={!sel.size} onClick={() => void mark([...sel], true)}>Mark selected reviewed</button>
         <button type="button" className={btn2Cls} disabled={!sel.size} onClick={() => void mark([...sel], false)}>Mark not reviewed</button>
+        <button type="button" className={btn2Cls} disabled={!sel.size} onClick={() => { setCatOpen((o) => !o); setCatMsg(null); }}>Change category of selected</button>
         <button type="button" className={dangerCls} disabled={!sel.size} onClick={() => void del()}>Delete selected</button>
         <button type="button" className={dangerCls} disabled={!drafts.length} onClick={() => void delAll()}>Delete entire batch</button>
       </div>
+      {sel.size > 0 && <p className="text-xs text-gray-600">{sel.size} draft{sel.size === 1 ? "" : "s"} selected.</p>}
+      {catMsg && <Notice kind={catMsg.ok ? "success" : "error"}>{catMsg.text}</Notice>}
+      {catOpen && sel.size > 0 && (
+        <div className="space-y-2 rounded border border-gray-200 bg-gray-50 p-3 text-sm">
+          <p className="font-semibold">Search eBay for the category to put on the {sel.size} selected draft{sel.size === 1 ? "" : "s"}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <input className={`${inputCls} max-w-sm`} value={catQ} disabled={!!catBusy} placeholder="e.g. snowmobile covers" onChange={(e) => setCatQ(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void searchCats(); } }} />
+            <button type="button" className={btn2Cls} disabled={!!catBusy || catQ.trim().length < 2} onClick={() => void searchCats()}>
+              {catBusy === "search" ? "Searching…" : "Search categories"}
+            </button>
+            <button type="button" className={btn2Cls} disabled={!!catBusy} onClick={() => { setCatOpen(false); setCatHits(null); }}>Close</button>
+          </div>
+          {catBusy && catBusy !== "search" && <Notice>Changing the category… {catBusy} so far. Keep this page open.</Notice>}
+          {catHits && catHits.length === 0 && <p className="text-xs text-gray-600">eBay suggested no categories for that. Try other words.</p>}
+          {catHits && catHits.length > 0 && (
+            <ul className="max-h-64 divide-y divide-gray-100 overflow-auto rounded border border-gray-200 bg-white">
+              {catHits.map((h) => (
+                <li key={`${h.tree}-${h.category_id}`}>
+                  <button type="button" className="w-full px-3 py-2 text-left text-xs hover:bg-gray-50 disabled:opacity-50" disabled={!!catBusy} onClick={() => void applyCat(h)}>
+                    <span className="font-medium">{h.path}</span>
+                    <span className="ml-2 text-gray-500">{h.category_id} · {h.motors ? "eBay Motors" : "eBay US"}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="text-xs text-gray-500">Shipping and return settings stay as they are. The eBay site follows the category, and each draft's compatible-vehicles table is made again from its own machine.</p>
+        </div>
+      )}
       <div className="overflow-x-auto rounded border border-gray-200">
         <table className="w-full text-left text-sm">
           <thead className="bg-gray-50 text-xs text-gray-600">
-            <tr><th className="w-8 p-2"></th><th className="p-2">Title</th><th className="p-2">Machine</th><th className="p-2">Compat rows</th><th className="p-2">State</th><th className="p-2"></th></tr>
+            <tr><th className="w-8 p-2"></th><th className="p-2">Title</th><th className="p-2">Machine</th><th className="p-2">Category</th><th className="p-2">Compat rows</th><th className="p-2">State</th><th className="p-2"></th></tr>
           </thead>
           <tbody>
             {rows.map((r) => {
@@ -641,7 +721,18 @@ function Review({ batchId }: { batchId: string }) {
               return (
                 <Fragment key={r.id}>
                   {head && (
-                    <tr className="bg-gray-100"><td colSpan={6} className="px-2 py-1 text-xs font-semibold">{r.product_title ?? `Product ${r.product_id}`}</td></tr>
+                    <tr className="bg-gray-100">
+                      <td className="p-2">
+                        <input type="checkbox" title="Select this product's drafts" disabled={!rows.some((x) => x.product_id === r.product_id && x.status === "draft")}
+                          checked={rows.filter((x) => x.product_id === r.product_id && x.status === "draft").every((x) => sel.has(x.id)) && rows.some((x) => x.product_id === r.product_id && x.status === "draft")}
+                          onChange={(e) => {
+                            const s = new Set(sel);
+                            for (const x of rows) if (x.product_id === r.product_id && x.status === "draft") { if (e.target.checked) s.add(x.id); else s.delete(x.id); }
+                            setSel(s);
+                          }} />
+                      </td>
+                      <td colSpan={6} className="px-2 py-1 text-xs font-semibold">{r.product_title ?? `Product ${r.product_id}`}</td>
+                    </tr>
                   )}
                   <tr className="border-t border-gray-100 align-top">
                     <td className="p-2"><input type="checkbox" disabled={r.status !== "draft"} checked={sel.has(r.id)} onChange={() => toggle(r.id)} /></td>
@@ -660,6 +751,7 @@ function Review({ batchId }: { batchId: string }) {
                       {r.notes.length > 0 && <div className="text-xs text-amber-700">{r.notes[0]}{r.notes.length > 1 ? ` (+${r.notes.length - 1})` : ""}</div>}
                     </td>
                     <td className="p-2 text-xs text-gray-600">{r.machine ? `${r.machine.make} ${r.machine.model}, ${yearsText(r.machine.years)}` : ""}</td>
+                    <td className="p-2 text-xs text-gray-600">{r.category_name || r.category_id || "—"}</td>
                     <td className="p-2">{r.compat_rows === 0 ? <Badge tone="amber">none</Badge> : r.compat_rows}</td>
                     <td className="p-2">
                       {r.status !== "draft" ? <Badge tone="green">listed {r.new_item_id ?? ""}</Badge> : r.reviewed ? <Badge tone="green">reviewed</Badge> : <Badge>to review</Badge>}
