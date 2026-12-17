@@ -555,8 +555,10 @@ export default function ScanSession({
                         )}
                       </td>
                       <td className="whitespace-nowrap px-3 py-2 text-xs text-gray-500">
-                        Bin <span className="text-base font-semibold text-gray-900">{i.bin_location ?? "—"}</span>
-                        {!isKitItem(i) && i.wh && <span className="ml-6"><WarehouseCount wh={i.wh} /></span>}
+                        <div className="flex items-center">
+                          <span className="inline-block w-28 shrink-0">Bin <span className="text-base font-semibold text-gray-900">{i.bin_location ?? "—"}</span></span>
+                          {!isKitItem(i) && i.wh && <WarehouseCount wh={i.wh} />}
+                        </div>
                       </td>
                       <td className="whitespace-nowrap px-3 py-2 text-right font-semibold">
                         {isKitItem(i) ? (done ? "All pieces done" : `Kit × ${i.units}: scan its pieces below`) : `${qtyOf(i.product_id) + altUnits(i.product_id)} of ${i.units}`}

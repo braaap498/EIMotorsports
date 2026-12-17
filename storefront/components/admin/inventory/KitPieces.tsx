@@ -143,20 +143,24 @@ export default function KitPieceList({
             >
               <div className="flex flex-wrap items-center gap-2">
                 {/* the number the kit's custom label is written with leads, so the piece matches the label above it */}
-                <span className="font-medium">{p.lead_number ?? p.part_number}</span>
-                <span className="text-xs text-gray-500">
-                  Dist. SKU # {p.dist_sku ?? p.part_number}
-                  {p.mfr_number ? ` · Dist. Manuf. # ${p.mfr_number}` : ""}
-                  {" · "}
-                  {p.stock.map((x) => x.sku).join(", ") || "no matching single-part product"}
-                </span>
-                {/* the shelf count sits in the empty middle of the row, where a single part shows its bin */}
-                <span className="ml-auto flex flex-col">
+                <div className="flex min-w-0 flex-1 basis-64 flex-wrap items-center gap-2">
+                  <span className="font-medium">{p.lead_number ?? p.part_number}</span>
+                  <span className="text-xs text-gray-500">
+                    Dist. SKU # {p.dist_sku ?? p.part_number}
+                    {p.mfr_number ? ` · Dist. Manuf. # ${p.mfr_number}` : ""}
+                    {" · "}
+                    {p.stock.map((x) => x.sku).join(", ") || "no matching single-part product"}
+                  </span>
+                </div>
+                {/* the counts get a column of their own, so they line up from piece to piece (where a single part shows its bin) */}
+                <div className="flex w-64 shrink-0 flex-col">
                   {p.stock.map((x) => <WarehouseCount key={x.id} wh={x.wh} dist={null} prefix={p.stock.length > 1 ? x.sku : undefined} />)}
                   <WarehouseCount dist={p.dist} />
-                </span>
-                <span className="ml-auto text-lg font-semibold">{s.got + s.altGot} / {need}</span>
-                {ok ? <Badge tone={done ? "green" : "orange"}>{s.altGot > 0 ? (s.got > 0 ? "split" : "alternative") : s.manual ? "manual" : "scan"}</Badge> : <Badge tone="amber">{need - s.got - s.altGot} to go</Badge>}
+                </div>
+                <div className="flex w-36 shrink-0 items-center justify-end gap-2">
+                  <span className="text-lg font-semibold">{s.got + s.altGot} / {need}</span>
+                  {ok ? <Badge tone={done ? "green" : "orange"}>{s.altGot > 0 ? (s.got > 0 ? "split" : "alternative") : s.manual ? "manual" : "scan"}</Badge> : <Badge tone="amber">{need - s.got - s.altGot} to go</Badge>}
+                </div>
               </div>
               {s.alt && s.altGot > 0 && (
                 <div className="mt-1 text-xs text-gray-700">
