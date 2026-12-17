@@ -12,8 +12,9 @@ import ManualPick from "./ManualPick";
 import { ProductThumb } from "../EbayOrderActions";
 import { SingleAltBody, SingleAltNote, altLineFields, loadSingleAlts, scanIntoSingleAlt, type SingleAltProg, type SingleAlts } from "./SingleAlt";
 import KitPieceList, { kitDone, kitHasManual, kitSubs, loadKitParts, pieceNeed, scanIntoKit, type KitParts, type KitProg } from "./KitPieces";
+import WarehouseCount, { type Wh } from "./WarehouseCount";
 
-type ShipItem = { product_id: number; sku: string; custom_label?: string | null; title: string; units: number; is_kit: boolean; thumb?: string | null; bin_location?: string | null };
+type ShipItem = { product_id: number; sku: string; custom_label?: string | null; wh?: Wh | null; title: string; units: number; is_kit: boolean; thumb?: string | null; bin_location?: string | null };
 
 type Flash = { kind: "success" | "error" | "info"; text: string };
 
@@ -555,6 +556,7 @@ export default function ScanSession({
                       </td>
                       <td className="whitespace-nowrap px-3 py-2 text-xs text-gray-500">
                         Bin <span className="text-base font-semibold text-gray-900">{i.bin_location ?? "—"}</span>
+                        {!isKitItem(i) && i.wh && <span className="ml-6"><WarehouseCount wh={i.wh} /></span>}
                       </td>
                       <td className="whitespace-nowrap px-3 py-2 text-right font-semibold">
                         {isKitItem(i) ? (done ? "All pieces done" : `Kit × ${i.units}: scan its pieces below`) : `${qtyOf(i.product_id) + altUnits(i.product_id)} of ${i.units}`}
