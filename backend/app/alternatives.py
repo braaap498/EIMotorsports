@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from app.auth import AuthUser, current_user, needs, require_route_access
 from app.database import _session_factory, get_db
 from app.images import thumb_url
+from app.wh_counts import dist_counts_of_parts, warehouse_counts
 from app.stock import available_sql, same_part_sql
 
 log = logging.getLogger(__name__)
@@ -257,6 +258,7 @@ def by_kit(kit_id: int, db: Session = Depends(get_db)):
         ).all()
     }
     out = []
+    dist = dist_counts_of_parts(db, kit_id)
     for ln in lines:
         mfr = nums[ln.id].mfr if ln.id in nums else None
         lead = ln.part_number
@@ -270,14 +272,15 @@ def by_kit(kit_id: int, db: Session = Depends(get_db)):
             {"i": stock},
         ).all()
         stock_out = []
+        wh = warehouse_counts(db, [r.id for r in info])
         for r in info:
             alts = [
                 {"id": a.id, "product_id": a.product_id, "sku": a.sku, "title": a.title, "qty_ratio": float(a.qty_ratio), "pieces_per_unit": _piece_qty(db, a.product_id), "quantity_on_hand": int(a.available or 0)}
                 for a in alternatives_of(db, r.id)
                 if abs(float(a.qty_ratio) - 1.0) <= 1e-9
             ]
-            stock_out.append({"id": r.id, "sku": r.sku, "title": r.title, "quantity_on_hand": int(r.available or 0), "alternatives": alts})
-        out.append({"kit_part_id": ln.id, "part_number": ln.part_number, "dist_sku": ln.part_number, "mfr_number": mfr, "lead_number": lead, "quantity": int(ln.quantity or 1), "stock": stock_out})
+            stock_out.append({"id": r.id, "sku": r.sku, "title": r.title, "quantity_on_hand": int(r.available or 0), "wh": wh.get(r.id), "alternatives": alts})
+        out.append({"kit_part_id": ln.id, "part_number": ln.part_number, "dist_sku": ln.part_number, "mfr_number": mfr, "lead_number": lead, "quantity": int(ln.quantity or 1), "dist": dist.get(ln.id), "stock": stock_out})
     return {"kit_id": kit_id, "is_kit": True, "parts": out}
 
 

@@ -7,10 +7,11 @@ import { useState } from "react";
 import { api, ApiError, errMsg } from "../../../lib/adminApi";
 import { Badge, Notice, btn2Cls } from "../ui";
 import ProductPicker, { type PickRow } from "./ProductPicker";
+import WarehouseCount, { type Dist, type Wh } from "./WarehouseCount";
 
 export type Alt = { id: number; product_id: number; sku: string; title: string; qty_ratio: number; pieces_per_unit?: number; quantity_on_hand: number };
-export type Stock = { id: number; sku: string; title: string; quantity_on_hand: number; alternatives: Alt[] };
-export type Part = { kit_part_id: number; part_number: string; dist_sku?: string; mfr_number?: string | null; lead_number?: string; quantity: number; stock: Stock[] };
+export type Stock = { id: number; sku: string; title: string; quantity_on_hand: number; wh?: Wh | null; alternatives: Alt[] };
+export type Part = { kit_part_id: number; part_number: string; dist_sku?: string; mfr_number?: string | null; lead_number?: string; quantity: number; dist?: Dist | null; stock: Stock[] };
 /** progress of one kit piece: got = pieces of the ORIGINAL part scanned or entered so far; manual = some were entered by hand (found by EI SKU / label, never a blind tick);
  *  alt = the approved alternative being used, altGot = how many pieces of this kit piece came from it. A piece can be split: some pieces original, the rest alternative. */
 export type PieceState = { got: number; manual: boolean; alt: { product_id: number; sku: string; title: string } | null; altGot: number };
@@ -148,6 +149,11 @@ export default function KitPieceList({
                   {p.mfr_number ? ` · Dist. Manuf. # ${p.mfr_number}` : ""}
                   {" · "}
                   {p.stock.map((x) => x.sku).join(", ") || "no matching single-part product"}
+                </span>
+                {/* the shelf count sits in the empty middle of the row, where a single part shows its bin */}
+                <span className="ml-auto flex flex-col">
+                  {p.stock.map((x) => <WarehouseCount key={x.id} wh={x.wh} dist={null} prefix={p.stock.length > 1 ? x.sku : undefined} />)}
+                  <WarehouseCount dist={p.dist} />
                 </span>
                 <span className="ml-auto text-lg font-semibold">{s.got + s.altGot} / {need}</span>
                 {ok ? <Badge tone={done ? "green" : "orange"}>{s.altGot > 0 ? (s.got > 0 ? "split" : "alternative") : s.manual ? "manual" : "scan"}</Badge> : <Badge tone="amber">{need - s.got - s.altGot} to go</Badge>}
