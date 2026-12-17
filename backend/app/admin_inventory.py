@@ -79,6 +79,7 @@ from app.auth import ADMIN_ROLES, AuthUser, current_user, needs, require_route_a
 from app import fulfillment, order_activity
 from app.database import get_db
 from app.images import thumb_url
+from app.wh_counts import warehouse_counts
 from app import alternatives, amazon_sales
 from app.ebay_sales import _ensure_tracking_cols, lower_hold_marks, queue_stock_push, take_stock_for_reference
 from app.skus import PLACEHOLDER_SKU, shelf_code_for
@@ -2089,6 +2090,7 @@ def get_order(order_number: str, db: Session = Depends(get_db)):
         {"o": o.id},
     ).all()
     _, shipped = _ordered_and_shipped(db, o.id)
+    wh = warehouse_counts(db, [i.product_id for i in items])
     addr = o.shipping_address or {}
     return {
         "order_number": o.order_number,
@@ -2126,6 +2128,7 @@ def get_order(order_number: str, db: Session = Depends(get_db)):
                 "short_qty": i.short_qty or 0,
                 "on_hand": i.quantity_on_hand or 0,
                 "thumb": _thumb(db, i.product_id) if i.product_id is not None else None,
+                "wh": wh.get(i.product_id) if i.product_id is not None else None,
             }
             for i in items
         ],
@@ -2364,11 +2367,12 @@ def ship_lines(reference: str = Query(..., max_length=100), db: Session = Depend
         {"r": ref},
     ).all()
     thumbs = _thumbs_for(db, [r.product_id for r in rows])
+    wh = warehouse_counts(db, [r.product_id for r in rows])
     return {
         "channel": "Amazon" if amazon else "eBay",
         "items": [
             {"product_id": r.product_id, "sku": r.sku, "custom_label": r.custom_label, "title": r.title, "units": int(r.units), "is_kit": bool(r.is_kit),
-             "bin_location": r.bin_location, "thumb": thumbs.get(r.product_id)}
+             "bin_location": r.bin_location, "thumb": thumbs.get(r.product_id), "wh": wh.get(r.product_id)}
             for r in rows
         ],
     }

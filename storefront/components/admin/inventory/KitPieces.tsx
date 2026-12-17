@@ -153,7 +153,7 @@ export default function KitPieceList({
                   </span>
                 </div>
                 {/* the counts get a column of their own, so they line up from piece to piece (where a single part shows its bin) */}
-                <div className="flex w-64 shrink-0 flex-col">
+                <div className="flex w-[22rem] shrink-0 flex-col">
                   {p.stock.map((x) => <WarehouseCount key={x.id} wh={x.wh} dist={null} prefix={p.stock.length > 1 ? x.sku : undefined} />)}
                   <WarehouseCount dist={p.dist} />
                 </div>
