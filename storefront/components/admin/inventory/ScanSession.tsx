@@ -555,10 +555,8 @@ export default function ScanSession({
                         )}
                       </td>
                       <td className="whitespace-nowrap px-3 py-2 text-xs text-gray-500">
-                        <div className="flex items-center">
-                          <span className="inline-block w-36 shrink-0">{i.bin_location && <>Bin/Shelf <span className="text-base font-semibold text-gray-900">{i.bin_location}</span></>}</span>
-                          {!isKitItem(i) && i.wh && <WarehouseCount wh={i.wh} />}
-                        </div>
+                        {/* a kit has no Bin/Shelf of its own: its pieces show theirs below */}
+                        {!isKitItem(i) && <WarehouseCount wh={i.wh} bin={i.bin_location ?? null} showBin />}
                       </td>
                       <td className="whitespace-nowrap px-3 py-2 text-right font-semibold">
                         {isKitItem(i) ? (done ? "All pieces done" : `Kit × ${i.units}: scan its pieces below`) : `${qtyOf(i.product_id) + altUnits(i.product_id)} of ${i.units}`}
@@ -684,7 +682,7 @@ export default function ScanSession({
                       </div>
                     </div>
                   </td>
-                  <td className="px-3 py-2 font-semibold">{l.product.bin_location ?? ""}</td>
+                  <td className="px-3 py-2 font-semibold">{l.product.bin_location ?? <span className="font-normal italic text-gray-400">Nothing saved</span>}</td>
                   <td className="px-3 py-2">{l.product.quantity_on_hand}</td>
                   <td className="px-3 py-2">
                     <div className="flex items-center gap-1">

@@ -93,7 +93,7 @@ def warehouse_counts(db: Session, product_ids: Iterable[int | None]) -> dict[int
             "warehouses": [
                 {"name": w.name, "main": bool(w.is_default), "qty": max(0, total - others) if w.is_default else held.get((pid, w.id), 0)}
                 for w in whs
-            ] if len(whs) > 1 else [],
+            ],   # always listed, so a screen can name the warehouse when there is only one
             "dist": dist.get(pid),
         }
     return out

@@ -143,7 +143,7 @@ export default function KitPieceList({
             >
               <div className="flex flex-wrap items-center gap-2">
                 {/* the number the kit's custom label is written with leads, so the piece matches the label above it */}
-                <div className="flex min-w-0 flex-1 basis-64 flex-wrap items-center gap-2">
+                <div className="flex min-w-0 shrink grow-0 basis-[60%] flex-wrap items-center gap-2">
                   <span className="font-medium">{p.lead_number ?? p.part_number}</span>
                   <span className="text-xs text-gray-500">
                     Dist. SKU # {p.dist_sku ?? p.part_number}
@@ -152,17 +152,9 @@ export default function KitPieceList({
                     {p.stock.map((x) => x.sku).join(", ") || "no matching single-part product"}
                   </span>
                 </div>
-                {/* each piece's own Bin/Shelf (the kit itself has none); nothing is shown for a piece that has none */}
-                <div className="w-36 shrink-0 text-xs text-gray-500">
-                  {p.stock.filter((x) => x.bin_location).map((x) => (
-                    <div key={x.id} className="whitespace-nowrap">
-                      {p.stock.length > 1 ? `${x.sku} · ` : ""}Bin/Shelf <span className="text-base font-semibold text-gray-900">{x.bin_location}</span>
-                    </div>
-                  ))}
-                </div>
-                {/* the counts get a column of their own, so they line up from piece to piece (where a single part shows its bin) */}
-                <div className="flex w-[22rem] shrink-0 flex-col">
-                  {p.stock.map((x) => <WarehouseCount key={x.id} wh={x.wh} dist={null} prefix={p.stock.length > 1 ? x.sku : undefined} />)}
+                {/* each piece's own Bin/Shelf and counts, in a column that starts where a single part's Bin/Shelf does, so it lines up from piece to piece */}
+                <div className="flex min-w-[14rem] flex-1 flex-col gap-1">
+                  {p.stock.map((x) => <WarehouseCount key={x.id} wh={x.wh} dist={null} bin={x.bin_location ?? null} showBin prefix={p.stock.length > 1 ? x.sku : undefined} />)}
                   <WarehouseCount dist={p.dist} />
                 </div>
                 <div className="flex w-36 shrink-0 items-center justify-end gap-2">

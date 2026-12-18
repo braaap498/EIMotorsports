@@ -9,6 +9,7 @@ import { beep, lookupCode, newId, type Prod } from "./shared";
 import ManualPick from "./ManualPick";
 import SingleAltPanel, { altLineFields, loadSingleAlts, scanIntoSingleAlt, type SingleAltProg, type SingleAlts } from "./SingleAlt";
 import KitPieceList, { kitDone, kitHasManual, kitSubs, loadKitParts, pieceNeed, scanIntoKit, type KitParts, type KitProg } from "./KitPieces";
+import WarehouseCount, { type Wh } from "./WarehouseCount";
 
 type Item = {
   item_id: number;
@@ -20,6 +21,7 @@ type Item = {
   shipped_before: number; // already picked (scanned out) and saved
   short_qty: number; // flagged: could not be found / damaged
   on_hand: number;
+  wh?: Wh | null;
   thumb: string | null;
 };
 type Order = {
@@ -961,8 +963,9 @@ export default function WebOrderShip({
                       <div className="font-medium">{i.title}</div>
                       <div className="text-xs text-gray-500">
                         {i.sku ?? "no linked product"}
-                        {i.bin_location ? ` · bin ${i.bin_location}` : ""}
-                        {stage === "pick" ? ` · shelf count ${i.on_hand}` : ""}
+                        {` · Bin/Shelf ${i.bin_location ?? "Nothing saved"}`}
+                        {stage === "pick" && !i.wh ? ` · shelf count ${i.on_hand}` : ""}
+                        {stage === "pick" && i.wh && <span className="ml-3"><WarehouseCount wh={i.wh} /></span>}
                       </div>
                       {i.product_id == null && (
                         <div className="text-xs text-red-700">This line has no product attached, so it can’t be scanned.</div>
