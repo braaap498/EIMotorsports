@@ -268,7 +268,7 @@ def by_kit(kit_id: int, db: Session = Depends(get_db)):
             lead = mfr  # neither is in the label: the manufacturer number is what a person reads on the part
         stock = stock_products_for_kit_part(db, ln.id)
         info = db.execute(
-            text(f"select id, sku_display as sku, title, {available_sql('p')} as available from products p where p.id = any(cast(:i as bigint[])) order by sku_display"),
+            text(f"select id, sku_display as sku, title, bin_location, {available_sql('p')} as available from products p where p.id = any(cast(:i as bigint[])) order by sku_display"),
             {"i": stock},
         ).all()
         stock_out = []
@@ -279,7 +279,7 @@ def by_kit(kit_id: int, db: Session = Depends(get_db)):
                 for a in alternatives_of(db, r.id)
                 if abs(float(a.qty_ratio) - 1.0) <= 1e-9
             ]
-            stock_out.append({"id": r.id, "sku": r.sku, "title": r.title, "quantity_on_hand": int(r.available or 0), "wh": wh.get(r.id), "alternatives": alts})
+            stock_out.append({"id": r.id, "sku": r.sku, "title": r.title, "quantity_on_hand": int(r.available or 0), "bin_location": r.bin_location, "wh": wh.get(r.id), "alternatives": alts})
         out.append({"kit_part_id": ln.id, "part_number": ln.part_number, "dist_sku": ln.part_number, "mfr_number": mfr, "lead_number": lead, "quantity": int(ln.quantity or 1), "dist": dist.get(ln.id), "stock": stock_out})
     return {"kit_id": kit_id, "is_kit": True, "parts": out}
 

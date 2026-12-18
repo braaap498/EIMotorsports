@@ -556,7 +556,7 @@ export default function ScanSession({
                       </td>
                       <td className="whitespace-nowrap px-3 py-2 text-xs text-gray-500">
                         <div className="flex items-center">
-                          <span className="inline-block w-28 shrink-0">Bin <span className="text-base font-semibold text-gray-900">{i.bin_location ?? "—"}</span></span>
+                          <span className="inline-block w-36 shrink-0">{i.bin_location && <>Bin/Shelf <span className="text-base font-semibold text-gray-900">{i.bin_location}</span></>}</span>
                           {!isKitItem(i) && i.wh && <WarehouseCount wh={i.wh} />}
                         </div>
                       </td>
@@ -660,7 +660,7 @@ export default function ScanSession({
             <thead className="bg-gray-50 text-xs uppercase text-gray-500">
               <tr>
                 <th className="px-3 py-2">Part</th>
-                <th className="px-3 py-2">Bin</th>
+                <th className="px-3 py-2">Bin/Shelf</th>
                 <th className="px-3 py-2">{receive ? "On hand now" : "On hand"}</th>
                 <th className="px-3 py-2">{receive ? "Receiving" : "Shipping"}</th>
                 {receive && <th className="px-3 py-2">After</th>}
@@ -684,7 +684,7 @@ export default function ScanSession({
                       </div>
                     </div>
                   </td>
-                  <td className="px-3 py-2 font-semibold">{l.product.bin_location ?? "—"}</td>
+                  <td className="px-3 py-2 font-semibold">{l.product.bin_location ?? ""}</td>
                   <td className="px-3 py-2">{l.product.quantity_on_hand}</td>
                   <td className="px-3 py-2">
                     <div className="flex items-center gap-1">
