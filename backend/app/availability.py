@@ -178,6 +178,7 @@ def wh_sql(p: str, col: str) -> str:
 
 
 RM_SUPPLIER = "rmatv"
+SUPPLIER_NAMES = {"autodist": "Automatic Distributors", "rmatv": "Rocky Mountain ATV"}   # how a supplier code is written on screen
 
 
 def wh_sql_for(p: str, col: str, supplier: str) -> str:
@@ -845,20 +846,24 @@ def api_listing_dropship(listing_id: int, body: OnIn, db: Session = Depends(get_
 @router.get("/products")
 def api_products(
     q: Optional[str] = Query(None, max_length=100),
-    show: str = Query("all", pattern="^(all|on|off|zero)$"),
+    show: str = Query("all", pattern="^(all|on|off|zero|ended)$"),
     kind: str = Query("all", pattern="^(all|single|kit)$"),
     page: int = Query(1, ge=1),
     per_page: int = Query(40, ge=1, le=100),
     db: Session = Depends(get_db),
 ):
     """Products that have an active eBay listing, with those listings underneath, for the Drop ship page.
-    show: all | on (some listing ticked) | off (none ticked) | zero (nothing can be sold now).
+    show: all | on (some listing ticked) | off (none ticked) | zero (nothing can be sold now) | ended (has at least one ended listing).
     kind: all | single (one distributor part, or none: not a kit) | kit (two or more distributor parts)."""
     params: dict = {}
     searching = bool(q and q.strip())
+    # A search, or the "ended" filter, loads every listing of the product (ended ones included); otherwise only the active ones.
+    all_listings = searching or show == "ended"
     # Without a search: products with an active listing. With a search: any product with an eBay listing, so a product whose
     # listings have all ended can still be found (they show as ended, with no Drop ship tick).
-    where = [f"exists (select 1 from channel_listings cl where cl.product_id = p.id{'' if searching else f' and {_ACTIVE_LISTING}'})"]
+    where = [f"exists (select 1 from channel_listings cl where cl.product_id = p.id{'' if all_listings else f' and {_ACTIVE_LISTING}'})"]
+    if show == "ended":
+        where = [f"exists (select 1 from channel_listings cl where cl.product_id = p.id and not coalesce(({_ACTIVE_LISTING}), false))"]
     ticked = f"(coalesce(p.dropship_ok, false) or exists (select 1 from channel_listings c2 where c2.product_id = p.id and c2.dropship_ok and {_ACTIVE_LISTING.replace('cl.', 'c2.')}))"
     if show == "on":
         where.append(ticked)
@@ -896,7 +901,11 @@ def api_products(
             f"select p.id, p.sku_display as sku, p.title, p.custom_label_sku, {shelf_sql('p')} as on_hand, "
             f"{available_sql('p')} as own, {parts_count_sql('p')} as parts, {dist_sql('p')} as distributor, "
             f"coalesce(p.dropship_ok, false) as dropship_ok, (p.dropship_prev is not null) as has_prev, coalesce({linked_sql('p')}, false) as linked, "
-            f"{dist_usable_sql('p')} as dist_usable "
+            f"{dist_usable_sql('p')} as dist_usable, "
+            # Rocky Mountain ATV's live count from its feed (display only: those parts cannot be drop shipped yet)
+            f"{wh_sql_for('p', 'qty_other', RM_SUPPLIER)} as rm_total, {wh_sql_for('p', 'qty_utah', RM_SUPPLIER)} as rm_utah, "
+            f"{wh_sql_for('p', 'qty_kentucky', RM_SUPPLIER)} as rm_kentucky, "
+            f"(select count(*) from product_kit_parts k join supplier_items sx on sx.id = k.supplier_item_id and sx.supplier = '{RM_SUPPLIER}' where k.product_id = p.id) as rm_parts "
             f"from products p where {cond} order by p.title, p.id limit :lim offset :off"
         ),
         {**params, "lim": per_page, "off": (page - 1) * per_page},
@@ -915,7 +924,7 @@ def api_products(
                 "(select nullif(btrim(la.title), '') from ebay_api_details la where la.item_id = regexp_replace(cast(cl.external_id as text), '[^0-9]', '', 'g') limit 1), "
                 "(select nullif(btrim(lc.title), '') from ebay_compat_items lc where lc.item_id = regexp_replace(cast(cl.external_id as text), '[^0-9]', '', 'g') limit 1)"
                 ") as listing_title "
-                f"from channel_listings cl where cl.product_id in :ids{'' if searching else f' and {_ACTIVE_LISTING}'} "
+                f"from channel_listings cl where cl.product_id in :ids{'' if all_listings else f' and {_ACTIVE_LISTING}'} "
                 f"order by (not ({_ACTIVE_LISTING})), cl.store, cl.id"
             ).bindparams(bindparam("ids", expanding=True)),
             {"ids": ids},
@@ -947,7 +956,7 @@ def api_products(
             if k.supplier_item_id is None:
                 why = f"{who} is not matched to any catalog item" + (" (it is a manual part)" if k.manual_item_id else "")
             elif k.sup != SUPPLIER:
-                why = f"{who} is matched to {k.sup}, not Automatic Distributors"
+                why = f"{who} is matched to {SUPPLIER_NAMES.get(k.sup, k.sup)}, not Automatic Distributors"
             elif not k.active:
                 why = f"{who} is matched, but that catalog item is inactive (dropped from the distributor's latest feed)"
             else:
@@ -970,6 +979,9 @@ def api_products(
                 "on_hand": int(r.on_hand), "own_available": int(r.own), "distributor": int(r.distributor), "distributor_usable": int(r.dist_usable or 0),
                 "piece_count": int(r.parts), "dropship_ok": bool(r.dropship_ok), "has_prev": bool(r.has_prev), "has_distributor": bool(r.linked),
                 "link_problem": problems.get(r.id),
+                # every piece is a Rocky Mountain ATV part: its live feed count (the scarcest piece decides), shown instead of the distributor's 0
+                "rocky": ({"total": int(r.rm_total or 0), "utah": int(r.rm_utah or 0), "kentucky": int(r.rm_kentucky or 0)}
+                          if r.rm_parts and int(r.rm_parts) == int(r.parts) else None),
                 "ticked": sum(1 for x in ls if x["dropship_ok"] and x["active"]), "listings": ls,
             }
         )

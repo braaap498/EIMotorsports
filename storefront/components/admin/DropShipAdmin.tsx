@@ -58,6 +58,7 @@ type Item = {
   own_available: number;
   distributor: number;
   distributor_usable?: number;
+  rocky?: { total: number; utah: number; kentucky: number } | null; // all pieces are Rocky Mountain ATV parts: the live count from its feed
   piece_count: number;
   dropship_ok: boolean;
   has_prev: boolean;
@@ -342,7 +343,7 @@ function GuardRail({ avail, busy, save }: { avail: Avail; busy: boolean; save: (
 function ProductsTab({ avail, setMsg }: { avail: Avail | null; setMsg: (m: { kind: "error" | "success"; text: string } | null) => void }) {
   const [q, setQ] = useState("");
   const [applied, setApplied] = useState("");
-  const [show, setShow] = useState<"all" | "on" | "off" | "zero">("all");
+  const [show, setShow] = useState<"all" | "on" | "off" | "zero" | "ended">("all");
   const [kind, setKind] = useState<"all" | "single" | "kit">("all");
   const [offset, setOffset] = useState(0);
   const [data, setData] = useState<Page | null>(null);
@@ -441,6 +442,7 @@ function ProductsTab({ avail, setMsg }: { avail: Avail | null; setMsg: (m: { kin
           <option value="on">Drop ship ticked</option>
           <option value="off">Not ticked</option>
           <option value="zero">At 0 (nothing to sell)</option>
+          <option value="ended">Has an ended listing</option>
         </select>
         <select className={`${inputCls} w-auto`} value={kind} onChange={(e) => { setKind(e.target.value as typeof kind); setOffset(0); }} aria-label="Singles or kits">
           <option value="all">Singles and kits</option>
@@ -503,7 +505,18 @@ function ProductsTab({ avail, setMsg }: { avail: Avail | null; setMsg: (m: { kin
                         <CopyChip text={it.custom_label} tone="violet" />
                       </>
                     )}
-                    {" "}· E&I warehouse {it.on_hand} · distributor {it.distributor}{typeof it.distributor_usable === "number" && it.distributor_usable !== it.distributor ? ` (${it.distributor_usable} usable after the safety margin)` : ""}
+                    {" "}· E&I warehouse {it.on_hand} ·{" "}
+                    {it.rocky ? (
+                      <>
+                        Rocky Mountain ATV {it.rocky.total}
+                        {it.rocky.utah > 0 || it.rocky.kentucky > 0 ? ` (Utah ${it.rocky.utah}, Kentucky ${it.rocky.kentucky})` : ""}
+                      </>
+                    ) : (
+                      <>
+                        distributor {it.distributor}
+                        {typeof it.distributor_usable === "number" && it.distributor_usable !== it.distributor ? ` (${it.distributor_usable} usable after the safety margin)` : ""}
+                      </>
+                    )}
                   </span>
                 </span>
                 <span className="flex flex-wrap justify-end gap-1">
