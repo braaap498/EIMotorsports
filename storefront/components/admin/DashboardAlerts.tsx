@@ -109,7 +109,7 @@ export default function DashboardAlerts() {
               </div>
             </div>
             {isOpen && (
-              <ul className="space-y-1 border-t border-current/20 px-4 py-2 text-sm">
+              <ul className="max-h-80 space-y-1 overflow-y-auto border-t border-current/20 px-4 py-2 text-sm">
                 {a.items.map((it, i) => (
                   <li key={i}>
                     {it.href ? (

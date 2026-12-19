@@ -65,7 +65,7 @@ router = APIRouter(prefix="/dashboard", tags=["admin-dashboard"], dependencies=[
 
 ORDER = {"critical": 0, "warning": 1, "notice": 2, "info": 3}
 READ = ("products.view", "inventory.ship", "inventory.purchase")
-MAX_ITEMS = 8
+MAX_ITEMS = 500  # every item is sent; the Dashboard shows them in a scrolling list
 
 
 def _alert(id_: str, level: str, title: str, detail: str = "", href: Optional[str] = None, items: Optional[list] = None) -> dict:
@@ -351,7 +351,7 @@ _LABEL_ROWS = """
         left join ebay_compat_items lc on lc.item_id = regexp_replace(cast(cl.external_id as text), '[^0-9]', '', 'g')
         where %s and regexp_replace(cast(cl.external_id as text), '[^0-9]', '', 'g') <> ''
         order by cl.id
-    ) x where %%s order by x.store, x.sku nulls last, x.item_id limit 200
+    ) x where %%s order by x.store, x.sku nulls last, x.item_id limit 500
 """ % _ACTIVE_LISTING
 
 
