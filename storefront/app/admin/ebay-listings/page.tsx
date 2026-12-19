@@ -1,9 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import ClickRow from "../../../components/admin/ClickRow";
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { api, errMsg } from "../../../lib/adminApi";
 import { loadSaved, saveSaved } from "../../../lib/savedState";
 import { Badge, Notice, Pager, btnCls, btn2Cls, inputCls } from "../../../components/admin/ui";
@@ -114,13 +114,20 @@ function money(v: string | number | null | undefined, cur?: string | null) {
 
 /* ------------------------------------------------------------------- page */
 
-export default function EbayLiveListingsPage() {
+function EbayLiveListingsInner() {
   const router = useRouter();
+  // The address is read through Next (not window.location), which is always current right after a click from the Dashboard.
+  const sp = useSearchParams();
+  const spQ = (sp.get("q") ?? "").trim();
+  const spFocus = sp.get("focus") ?? "";
+  const spEnded = (sp.get("ended") ?? "").trim();
   const [stores, setStores] = useState<Store[]>([]);
   const [store, setStore] = useState("");
   const [q, setQ] = useState("");
   const [focusItems, setFocusItems] = useState<string[]>([]); // item numbers to show highlighted (opened from a Dashboard message)
+  const [endedSku, setEndedSku] = useState(""); // highlight the ended listings of this product SKU (opened from the Dashboard "ended but in stock" message)
   const focusRef = useRef<HTMLSpanElement | null>(null);
+  const appliedKey = useRef("");
   const [sort, setSort] = useState("newest");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -235,21 +242,27 @@ export default function EbayLiveListingsPage() {
   // Waits for the store list, because the dropdown can only hold a store that exists; a first visit opens the first store.
   const restored = useRef(false);
   useEffect(() => {
-    if (restored.current || stores.length === 0) return;
+    if (stores.length === 0) return;
+    // Runs on the first load and again whenever the address (search / highlight) changes, so a second click from the Dashboard works too.
+    const key = `${spQ}|${spFocus}|${spEnded}`;
+    if (restored.current && appliedKey.current === key) return;
     restored.current = true;
+    appliedKey.current = key;
     const saved = loadSaved<{ store: string; q: string; sort: string; offset: number; statusF?: string }>("ebay-listings");
     const names = stores.map((x) => x.store);
     const first = names.includes(mainStore) ? mainStore : names[0];
     // Opened from a Dashboard message (/admin/ebay-listings?q=<item number>): search every store for that listing.
-    const urlParams = new URLSearchParams(window.location.search);
-    const urlQ = (urlParams.get("q") ?? "").trim();
-    setFocusItems((urlParams.get("focus") ?? "").split(",").map((v) => v.replace(/[^0-9]/g, "")).filter(Boolean));
+    const urlQ = spQ;
+    setFocusItems(spFocus.split(",").map((v) => v.replace(/[^0-9]/g, "")).filter(Boolean));
+    setEndedSku(spEnded);
     if (urlQ) {
+      // From the "ended but in stock" message the non-active listings come first, so the highlighted ones are on the first page.
+      const sortV = spEnded ? "status:desc" : "newest";
       setStore(ALL);
       setQ(urlQ);
-      setSort("newest");
+      setSort(sortV);
       setStatusF("all");
-      void loadRepo(0, { store: ALL, q: urlQ, sort: "newest", statusF: "all" });
+      void loadRepo(0, { store: ALL, q: urlQ, sort: sortV, statusF: "all" });
     } else if (saved && (saved.store === ALL || names.includes(saved.store))) {
       setStore(saved.store);
       setQ(saved.q);
@@ -262,12 +275,12 @@ export default function EbayLiveListingsPage() {
       void loadRepo(0, { store: first, q: "", sort: "newest", statusF: "all" });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stores]);
+  }, [stores, spQ, spFocus, spEnded]);
 
   // Opened from a Dashboard message: bring the highlighted listing into view once it is on the page.
   useEffect(() => {
-    if (focusItems.length > 0 && repo) focusRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
-  }, [repo, focusItems]);
+    if ((focusItems.length > 0 || endedSku) && repo) focusRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [repo, focusItems, endedSku]);
 
   // The list follows the search box: a short pause after the last keystroke reads it again from the first page.
   // The store, Show and Order boxes read it as soon as they change. Nothing happens until the first read is done.
@@ -1462,8 +1475,9 @@ export default function EbayLiveListingsPage() {
                     const rowStore = stores.find((x) => x.store.toLowerCase() === it.store.toLowerCase());
                     const canEdit = rowStore?.authorized;
                     const editHref = `/admin/ebay-edit?store=${encodeURIComponent(it.store)}&item=${it.item_id}`;
-                    const focused = focusItems.includes(it.item_id);
-                    const firstFocused = focused && repo.items.find((x) => focusItems.includes(x.item_id))?.listing_id === it.listing_id;
+                    const isFocus = (x: RepoItem) => focusItems.includes(x.item_id) || (endedSku !== "" && !x.active && (x.sku ?? "").toLowerCase() === endedSku.toLowerCase());
+                    const focused = isFocus(it);
+                    const firstFocused = focused && repo.items.find(isFocus)?.listing_id === it.listing_id;
                     return (
                       <ClickRow key={it.listing_id} className={focused ? "align-top !bg-amber-100" : "align-top"} href={canEdit ? editHref : undefined}>
                         <td className={focused ? "border-l-4 border-amber-500 px-2 py-2" : "px-2 py-2"}>
@@ -1575,5 +1589,13 @@ export default function EbayLiveListingsPage() {
       )}
 
     </div>
+  );
+}
+
+export default function EbayLiveListingsPage() {
+  return (
+    <Suspense fallback={null}>
+      <EbayLiveListingsInner />
+    </Suspense>
   );
 }

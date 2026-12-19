@@ -451,7 +451,6 @@ def _ended_in_stock(db: Session) -> Optional[dict]:
             "  bool_or(pl.own < pl.need) as uses_alt,"
             f"  (select string_agg(distinct {digits}, ', ') {ended}) as item_ids,"
             f"  (select min({digits}) {ended}) as first_item,"
-            f"  (select string_agg(distinct {digits}, ',') {ended}) as focus_ids,"
             f"  (select string_agg(distinct cl.store, ', ') {ended}) as stores,"
             f"  (select count(*) from channel_listings cl where cl.product_id = c.id and {_ACTIVE_LISTING}) as live,"
             "  count(*) over () as n_all"
@@ -466,12 +465,14 @@ def _ended_in_stock(db: Session) -> Optional[dict]:
     items = []
     for r in rows:
         what = f"kit of {r.parts}" if r.parts > 1 else "single part"
+        ids = [v for v in (r.item_ids or "").split(", ") if v]
+        ended_txt = ("item " + ", ".join(ids[:3]) + (f" and {len(ids) - 3} more ({len(ids)} ended)" if len(ids) > 3 else "")) if ids else "none"
         items.append(
             {
                 "label": (r.sku or "") + (" · " + r.title[:60] if r.title else ""),
-                "text": f"{what}: the distributor can make {r.kits} ({'an alternative covers a part; ' if r.uses_alt else ''}{(str(r.live) + ' still live; ') if r.live else ''}ended: item {r.item_ids}, {r.stores})",
-                # Opens eBay Listings searching the product's SKU (so all its listings show) with its ended items highlighted.
-                "href": f"/admin/ebay-listings?q={quote(r.sku or r.first_item or '', safe='')}&focus={r.focus_ids}" if (r.sku or r.first_item) and r.focus_ids else "/admin/ebay-listings",
+                "text": f"{what}: the distributor can make {r.kits} ({'an alternative covers a part; ' if r.uses_alt else ''}{(str(r.live) + ' still live; ') if r.live else ''}ended: {ended_txt}, {r.stores})",
+                # Opens eBay Listings searching the product's SKU (all its listings show), the ended ones highlighted and listed first.
+                "href": f"/admin/ebay-listings?q={quote(r.sku, safe='')}&ended={quote(r.sku, safe='')}" if r.sku else (f"/admin/ebay-listings?q={r.first_item}&focus={r.first_item}" if r.first_item else "/admin/ebay-listings"),
             }
         )
     n = int(rows[0].n_all)
