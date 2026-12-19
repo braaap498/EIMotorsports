@@ -215,7 +215,7 @@ def _kit_parts_low(db: Session) -> Optional[dict]:
         return None
     ordered = sorted(kits.items(), key=lambda kv: (not kv[1]["dead"], kv[1]["worst"], kv[1]["sku"] or ""))
     items = [
-        {"label": (v["sku"] or "") + (" · " + v["title"][:60] if v["title"] else ""), "text": "; ".join(v["parts"])[:260], "href": f"/admin/products/{pid}"}
+        {"label": (v["sku"] or "") + (" · " + v["title"] if v["title"] else ""), "text": "; ".join(v["parts"])[:260], "href": f"/admin/products/{pid}"}
         for pid, v in ordered
     ]
     dead = sum(1 for _, v in ordered if v["dead"])
@@ -261,7 +261,7 @@ def _alternatives_low(db: Session) -> Optional[dict]:
     ).all()
 
     def name(sku: Optional[str], label: Optional[str], title: Optional[str]) -> str:
-        return (sku or "") + (f" ({label})" if label else "") + (f" · {title[:50]}" if title else "")
+        return (sku or "") + (f" ({label})" if label else "") + (f" · {title}" if title else "")
 
     found = []
     for r in rows:
@@ -330,7 +330,7 @@ def _guard_rail_holds(db: Session) -> Optional[dict]:
         why = f"the distributor shows {int(r.raw)}, below the safety line" if int(r.raw) > 0 else "the distributor is out"
         items.append(
             {
-                "label": (r.sku or "") + (" · " + r.title[:60] if r.title else ""),
+                "label": (r.sku or "") + (" · " + r.title if r.title else ""),
                 "text": why + "; " + (f"drop ship paused, selling from our shelf ({int(r.own)})" if int(r.own) > 0 else "nothing on our shelf either, the listing is at 0"),
                 "href": f"/admin/products/{r.id}",
             }
@@ -375,7 +375,7 @@ def _label_differs(db: Session) -> Optional[dict]:
         return None
     items = [
         {
-            "label": (r.sku or "") + (" · " + r.title[:60] if r.title else ""),
+            "label": (r.sku or "") + (" · " + r.title if r.title else ""),
             "text": f"eBay has {r.llabel}; the product has {r.plabel.strip()} (item {r.item_id}, {r.store})",
             "href": f"/admin/ebay-listings?q={r.item_id}&focus={r.item_id}",
         }
@@ -397,7 +397,7 @@ def _label_blank(db: Session) -> Optional[dict]:
         return None
     items = [
         {
-            "label": (r.sku or "") + (" · " + r.title[:60] if r.title else ""),
+            "label": (r.sku or "") + (" · " + r.title if r.title else ""),
             "text": (f"no custom label on eBay; the product has {r.plabel.strip()}" if (r.plabel or "").strip() else "no custom label on eBay, and the product has none either")
             + f" (item {r.item_id}, {r.store})",
             "href": f"/admin/ebay-listings?q={r.item_id}&focus={r.item_id}",
@@ -469,7 +469,7 @@ def _ended_in_stock(db: Session) -> Optional[dict]:
         ended_txt = ("item " + ", ".join(ids[:3]) + (f" and {len(ids) - 3} more ({len(ids)} ended)" if len(ids) > 3 else "")) if ids else "none"
         items.append(
             {
-                "label": (r.sku or "") + (" · " + r.title[:60] if r.title else ""),
+                "label": (r.sku or "") + (" · " + r.title if r.title else ""),
                 "text": f"{what}: the distributor can make {r.kits} ({'an alternative covers a part; ' if r.uses_alt else ''}{(str(r.live) + ' still live; ') if r.live else ''}ended: {ended_txt}, {r.stores})",
                 # Opens eBay Listings searching the product's SKU (all its listings show), the ended ones highlighted and listed first.
                 "href": f"/admin/ebay-listings?q={quote(r.sku, safe='')}&ended={quote(r.sku, safe='')}" if r.sku else (f"/admin/ebay-listings?q={r.first_item}&focus={r.first_item}" if r.first_item else "/admin/ebay-listings"),
