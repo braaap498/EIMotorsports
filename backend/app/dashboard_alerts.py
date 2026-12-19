@@ -88,7 +88,7 @@ def _urgent_orders(db: Session) -> Optional[dict]:
     found = fulfillment.urgent_orders(db)
     if not found:
         return None
-    items = [{"label": k.replace("|", " "), "text": (v[0] if v else "")[:220], "href": "/admin/inventory"} for k, v in sorted(found.items())]
+    items = [{"label": k.replace("|", " "), "text": (v[0] if v else "")[:220], "href": "/admin/inventory"} for k, v in sorted(found.items(), key=lambda kv: (not (kv[1] and kv[1][0]), (kv[1][0].split(":")[0].strip().lower() if kv[1] and kv[1][0] else ""), kv[0]))]  # by the SKU each reason starts with
     n = len(found)
     return _alert(
         "urgent_orders", "critical",
@@ -214,7 +214,7 @@ def _kit_parts_low(db: Session) -> Optional[dict]:
         )
     if not kits:
         return None
-    ordered = sorted(kits.items(), key=lambda kv: (not kv[1]["dead"], kv[1]["worst"], kv[1]["sku"] or ""))
+    ordered = sorted(kits.items(), key=lambda kv: (not kv[1]["sku"], (kv[1]["sku"] or "").lower(), kv[0]))  # by SKU
     items = [
         {"label": (v["sku"] or "") + (" · " + v["title"] if v["title"] else ""), "text": "; ".join(v["parts"])[:260], "href": f"/admin/products/{pid}"}
         for pid, v in ordered
