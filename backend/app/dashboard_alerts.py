@@ -472,7 +472,7 @@ def _ended_in_stock(db: Session) -> Optional[dict]:
             " from cand c join pl on pl.product_id = c.id"
             " group by c.id, c.sku, c.title"
             " having min(floor(cast(pl.own + pl.alt as numeric) / pl.need)) >= 1"
-            " order by c.title, c.id limit 500"
+            " order by c.sku nulls last, c.title, c.id limit 500"
         )
     ).all()
     if not rows:
