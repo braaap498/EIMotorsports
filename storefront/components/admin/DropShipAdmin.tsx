@@ -514,8 +514,8 @@ function ProductsTab({ avail, setMsg }: { avail: Avail | null; setMsg: (m: { kin
               </div>
               {isOpen && (
                 <div className="space-y-2 border-t border-gray-100 p-3">
-                  {n === 0 && it.listings.length > 0 && <p className="text-xs text-gray-500">All of this product&rsquo;s eBay listings have ended, so there is nothing to tick.</p>}
-                  {n > 0 && (
+                  {n === 0 && it.listings.length > 0 && <p className="text-xs text-gray-500">All of this product&rsquo;s eBay listings have ended, so there is nothing to tick. You can still set pieces per sale on each one below.</p>}
+                  {it.listings.length > 0 && (
                     <div className="-mx-2 hidden gap-x-4 px-2 text-[11px] font-semibold uppercase tracking-wide text-gray-400 sm:grid sm:grid-cols-[minmax(0,1fr)_15rem_12rem]">
                       <span>Listing</span>
                       <span>Pieces per sale</span>
@@ -523,8 +523,37 @@ function ProductsTab({ avail, setMsg }: { avail: Avail | null; setMsg: (m: { kin
                     </div>
                   )}
                   {it.listings.map((l, i) => { const hit = matchesItem(l.item_id, applied); const zebra = i % 2 === 1 ? "bg-gray-100" : "bg-white"; return l.active === false ? (
-                    <div key={l.listing_id} data-search-hit={hit ? "" : undefined} className={`-mx-2 rounded px-2 py-1.5 text-gray-500 ${hit ? "bg-yellow-100 ring-2 ring-yellow-400" : zebra}`}>
-                      {l.store} · item <ItemLink id={l.item_id} hit={hit} />{l.title ? ` · ${l.title}` : ""} · <Badge tone="gray">{l.status ?? "ended"}</Badge> (no Drop ship tick: the listing is not live)
+                    <div key={l.listing_id} data-search-hit={hit ? "" : undefined} className={`grid grid-cols-1 items-center gap-x-4 gap-y-1 sm:min-h-[3rem] sm:grid-cols-[minmax(0,1fr)_15rem_12rem] -mx-2 rounded px-2 py-1.5 text-gray-500 ${hit ? "bg-yellow-100 ring-2 ring-yellow-400" : zebra}`}>
+                      <span>
+                        {l.store} · item <ItemLink id={l.item_id} hit={hit} />{l.title ? ` · ${l.title}` : ""} · <Badge tone="gray">{l.status ?? "ended"}</Badge> (no Drop ship tick: the listing is not live)
+                      </span>
+                      {/* Pieces per sale stays editable on an ended listing, so it is already right if the listing is ever revived. */}
+                      <span className="flex items-center justify-between gap-2 text-gray-700" title="How many units of this product one sale of this listing uses (a 3-pack = 3). Set it now so it is already right if this ended listing is ever revived.">
+                        Pieces per sale
+                        {it.piece_count > 1 ? (
+                          <input
+                            type="number"
+                            value={1}
+                            readOnly
+                            disabled
+                            aria-label="Pieces per sale"
+                            title="A kit takes its quantities from the product's parts, so this stays 1."
+                            className={`${inputCls} w-16 cursor-not-allowed bg-gray-100 text-gray-400`}
+                          />
+                        ) : (
+                          <PiecesBox
+                            listingId={l.listing_id}
+                            value={l.pieces_per_sale}
+                            disabled={busy}
+                            onError={(t) => setMsg({ kind: "error", text: t })}
+                            onSaved={(pc) => {
+                              setMsg({ kind: "success", text: `${l.store} ${l.item_id} (not live): ${pc} piece${pc === 1 ? "" : "s"} per sale.` });
+                              void load();
+                            }}
+                          />
+                        )}
+                      </span>
+                      <span />
                     </div>
                   ) : (
                     <div key={l.listing_id} data-search-hit={hit ? "" : undefined} className={`grid grid-cols-1 items-center gap-x-4 gap-y-1 sm:min-h-[3rem] sm:grid-cols-[minmax(0,1fr)_15rem_12rem] -mx-2 rounded px-2 py-1.5 ${hit ? "bg-yellow-100 ring-2 ring-yellow-400" : `${zebra} hover:bg-sky-100`}`}>
