@@ -905,6 +905,7 @@ def api_products(
             # Rocky Mountain ATV's live count from its feed (display only: those parts cannot be drop shipped yet)
             f"{wh_sql_for('p', 'qty_other', RM_SUPPLIER)} as rm_total, {wh_sql_for('p', 'qty_utah', RM_SUPPLIER)} as rm_utah, "
             f"{wh_sql_for('p', 'qty_kentucky', RM_SUPPLIER)} as rm_kentucky, "
+            f"{wh_sql('p', 'qty_indiana')} as ad_indiana, {wh_sql('p', 'qty_nevada')} as ad_nevada, "
             f"(select count(*) from product_kit_parts k join supplier_items sx on sx.id = k.supplier_item_id and sx.supplier = '{RM_SUPPLIER}' where k.product_id = p.id) as rm_parts "
             f"from products p where {cond} order by p.title, p.id limit :lim offset :off"
         ),
@@ -976,7 +977,7 @@ def api_products(
         items.append(
             {
                 "product_id": r.id, "sku": r.sku, "title": r.title, "custom_label": r.custom_label_sku,
-                "on_hand": int(r.on_hand), "own_available": int(r.own), "distributor": int(r.distributor), "distributor_usable": int(r.dist_usable or 0),
+                "on_hand": int(r.on_hand), "own_available": int(r.own), "distributor": int(r.distributor), "indiana": int(r.ad_indiana or 0), "nevada": int(r.ad_nevada or 0), "distributor_usable": int(r.dist_usable or 0),
                 "piece_count": int(r.parts), "dropship_ok": bool(r.dropship_ok), "has_prev": bool(r.has_prev), "has_distributor": bool(r.linked),
                 "link_problem": problems.get(r.id),
                 # every piece is a Rocky Mountain ATV part: its live feed count (the scarcest piece decides), shown instead of the distributor's 0

@@ -57,6 +57,8 @@ type Item = {
   on_hand: number;
   own_available: number;
   distributor: number;
+  indiana?: number; // Automatic Distributors, kits worth in each warehouse
+  nevada?: number;
   distributor_usable?: number;
   rocky?: { total: number; utah: number; kentucky: number } | null; // all pieces are Rocky Mountain ATV parts: the live count from its feed
   piece_count: number;
@@ -513,7 +515,8 @@ function ProductsTab({ avail, setMsg }: { avail: Avail | null; setMsg: (m: { kin
                       </>
                     ) : (
                       <>
-                        distributor {it.distributor}
+                        Automatic Distributors {it.distributor}
+                        {typeof it.indiana === "number" && typeof it.nevada === "number" && (it.indiana > 0 || it.nevada > 0) ? ` (Indiana ${it.indiana}, Nevada ${it.nevada})` : ""}
                         {typeof it.distributor_usable === "number" && it.distributor_usable !== it.distributor ? ` (${it.distributor_usable} usable after the safety margin)` : ""}
                       </>
                     )}
