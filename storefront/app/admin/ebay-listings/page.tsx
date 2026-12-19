@@ -1137,6 +1137,21 @@ function EbayLiveListingsInner() {
             onChange={(e) => setQ(e.target.value)}
             onClear={() => {
               setQ("");
+              // Opened from a Dashboard message: clearing the search also drops the highlight and goes back to the normal list
+              // (main store, newest first), and the address is emptied so the message's search is not applied again.
+              if (endedSku || focusItems.length > 0 || spQ) {
+                const names = stores.map((x) => x.store);
+                const back = names.includes(mainStore) ? mainStore : names[0] ?? store;
+                setEndedSku("");
+                setFocusItems([]);
+                setStore(back);
+                setSort("newest");
+                setStatusF("all");
+                appliedKey.current = "||";
+                router.replace("/admin/ebay-listings", { scroll: false });
+                void loadRepo(0, { store: back, q: "", sort: "newest", statusF: "all" });
+                return;
+              }
               void loadRepo(0, { store, q: "", sort, statusF });
             }}
             placeholder="e.g. Tusk 1.8 bar"
