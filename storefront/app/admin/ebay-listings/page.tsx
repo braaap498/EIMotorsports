@@ -43,6 +43,7 @@ type RepoItem = {
   quantity_from_ebay?: boolean; // true when our stock is 0 and this number is what eBay shows as available
   status: string | null;
   active: boolean;
+  replaced?: boolean; // ended, but the product already has an active listing in this store (it was relisted)
   unsent_edits?: boolean; // edits saved on the website that have not been pushed to eBay
   api_type: "trading" | "inventory" | null;
   product_id: number;
@@ -1490,7 +1491,7 @@ function EbayLiveListingsInner() {
                     const rowStore = stores.find((x) => x.store.toLowerCase() === it.store.toLowerCase());
                     const canEdit = rowStore?.authorized;
                     const editHref = `/admin/ebay-edit?store=${encodeURIComponent(it.store)}&item=${it.item_id}`;
-                    const isFocus = (x: RepoItem) => focusItems.includes(x.item_id) || (endedSku !== "" && !x.active && (x.sku ?? "").toLowerCase() === endedSku.toLowerCase());
+                    const isFocus = (x: RepoItem) => focusItems.includes(x.item_id) || (endedSku !== "" && !x.active && !x.replaced && (x.sku ?? "").toLowerCase() === endedSku.toLowerCase());
                     const focused = isFocus(it);
                     const firstFocused = focused && repo.items.find(isFocus)?.listing_id === it.listing_id;
                     return (

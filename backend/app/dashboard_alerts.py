@@ -39,7 +39,8 @@ THE CUSTOM LABEL MESSAGES (eBay, active listings only)
   A listing we hold no saved copy of at all is skipped: its label is unknown, not blank. Fix on eBay Listings > "Update eBay label".
 
 THE "ENDED BUT IN STOCK" MESSAGE
-  "ended_in_stock"  yellow  a product with at least one ended eBay listing (it may also have live ones) that the distributor can supply right now.
+  "ended_in_stock"  yellow  a product with at least one ended eBay listing that has NOT been brought back (no active listing of the same product in the same
+    store with the same pieces per sale; a relist on eBay leaves the old ended row next to the new item number) that the distributor can supply now.
     A single part qualifies when the distributor has at least the pieces one sale needs. A kit qualifies when EVERY piece has that
     many; a piece the distributor is out of still passes when an approved alternative (part_alternatives, straight 1-for-1 pair) has
     them at the distributor. The distributor's stock is the raw feed count: Automatic Distributors Indiana + Nevada, Rocky Mountain
@@ -421,13 +422,27 @@ def _ended_in_stock(db: Session) -> Optional[dict]:
         )
 
     digits = "regexp_replace(cast(cl.external_id as text), '[^0-9]', '', 'g')"
-    ended = f"from channel_listings cl join ebay_accounts a on lower(a.store) = lower(cl.store) where cl.product_id = c.id and not coalesce(({_ACTIVE_LISTING}), false)"
+
+    def not_replaced(pid: str) -> str:
+        # An ended listing counts as already brought back when the same product has an active listing in the same store
+        # with the same pieces per sale (a relist on eBay leaves the old ended row behind next to the new item number).
+        return (
+            "not exists (select 1 from channel_listings rx"
+            f" where rx.product_id = {pid} and lower(rx.store) = lower(cl.store)"
+            " and lower(coalesce(rx.status, '')) = 'active'"
+            " and coalesce(rx.pieces_per_sale, 1) = coalesce(cl.pieces_per_sale, 1))"
+        )
+
+    ended = (
+        "from channel_listings cl join ebay_accounts a on lower(a.store) = lower(cl.store)"
+        f" where cl.product_id = c.id and not coalesce(({_ACTIVE_LISTING}), false) and {not_replaced('c.id')}"
+    )
     rows = db.execute(
         text(
             "with cand as ("
             " select p.id, p.sku_display as sku, p.title from products p"
             " where exists (select 1 from channel_listings cl join ebay_accounts a on lower(a.store) = lower(cl.store)"
-            f"   where cl.product_id = p.id and not coalesce(({_ACTIVE_LISTING}), false))"
+            f"   where cl.product_id = p.id and not coalesce(({_ACTIVE_LISTING}), false) and {not_replaced('p.id')})"
             "   and exists (select 1 from product_kit_parts z where z.product_id = p.id)"
             "), pl as ("
             " select k.product_id, greatest(coalesce(k.quantity, 1), 1) as need,"
@@ -478,8 +493,8 @@ def _ended_in_stock(db: Session) -> Optional[dict]:
     n = int(rows[0].n_all)
     return _alert(
         "ended_in_stock", "warning",
-        f"{n} product{'s' if n != 1 else ''} with an ended eBay listing that the distributor has in stock",
-        "These products have at least one ended eBay listing (some may still have a live one), and the distributor shows enough of every part (or an approved alternative does). "
+        f"{n} product{'s' if n != 1 else ''} with an ended eBay listing not yet relisted that the distributor has in stock",
+        "These products have an ended eBay listing that has not been brought back (no active listing in the same store with the same pieces per sale), and the distributor shows enough of every part (or an approved alternative does). "
         "Worth relisting or reviving one. The count is the distributor's raw stock, before the safety margin.",
         "/admin/ebay-listings", items,
     )
