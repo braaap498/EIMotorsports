@@ -39,13 +39,14 @@ THE CUSTOM LABEL MESSAGES (eBay, active listings only)
   A listing we hold no saved copy of at all is skipped: its label is unknown, not blank. Fix on eBay Listings > "Update eBay label".
 
 THE "ENDED BUT IN STOCK" MESSAGE
-  "ended_in_stock"  yellow  a product whose eBay listings have ALL ended (none is live) that the distributor can supply right now.
+  "ended_in_stock"  yellow  a product with at least one ended eBay listing (it may also have live ones) that the distributor can supply right now.
     A single part qualifies when the distributor has at least the pieces one sale needs. A kit qualifies when EVERY piece has that
     many; a piece the distributor is out of still passes when an approved alternative (part_alternatives, straight 1-for-1 pair) has
     them at the distributor. The distributor's stock is the raw feed count: Automatic Distributors Indiana + Nevada, Rocky Mountain
     ATV's total. The safety margin and our own shelf are not counted. The kits' worth shown is the scarcest piece, own plus alternative.
 """
 import logging
+from urllib.parse import quote
 import os
 import time
 from typing import Optional
@@ -427,7 +428,6 @@ def _ended_in_stock(db: Session) -> Optional[dict]:
             " select p.id, p.sku_display as sku, p.title from products p"
             " where exists (select 1 from channel_listings cl join ebay_accounts a on lower(a.store) = lower(cl.store)"
             f"   where cl.product_id = p.id and not coalesce(({_ACTIVE_LISTING}), false))"
-            f"   and not exists (select 1 from channel_listings cl where cl.product_id = p.id and {_ACTIVE_LISTING})"
             "   and exists (select 1 from product_kit_parts z where z.product_id = p.id)"
             "), pl as ("
             " select k.product_id, greatest(coalesce(k.quantity, 1), 1) as need,"
@@ -451,7 +451,9 @@ def _ended_in_stock(db: Session) -> Optional[dict]:
             "  bool_or(pl.own < pl.need) as uses_alt,"
             f"  (select string_agg(distinct {digits}, ', ') {ended}) as item_ids,"
             f"  (select min({digits}) {ended}) as first_item,"
+            f"  (select string_agg(distinct {digits}, ',') {ended}) as focus_ids,"
             f"  (select string_agg(distinct cl.store, ', ') {ended}) as stores,"
+            f"  (select count(*) from channel_listings cl where cl.product_id = c.id and {_ACTIVE_LISTING}) as live,"
             "  count(*) over () as n_all"
             " from cand c join pl on pl.product_id = c.id"
             " group by c.id, c.sku, c.title"
@@ -467,15 +469,16 @@ def _ended_in_stock(db: Session) -> Optional[dict]:
         items.append(
             {
                 "label": (r.sku or "") + (" · " + r.title[:60] if r.title else ""),
-                "text": f"{what}: the distributor can make {r.kits} ({'an alternative covers a part; ' if r.uses_alt else ''}ended: item {r.item_ids}, {r.stores})",
-                "href": f"/admin/ebay-listings?q={r.first_item}&focus={r.first_item}" if r.first_item else "/admin/ebay-listings",
+                "text": f"{what}: the distributor can make {r.kits} ({'an alternative covers a part; ' if r.uses_alt else ''}{(str(r.live) + ' still live; ') if r.live else ''}ended: item {r.item_ids}, {r.stores})",
+                # Opens eBay Listings searching the product's SKU (so all its listings show) with its ended items highlighted.
+                "href": f"/admin/ebay-listings?q={quote(r.sku or r.first_item or '', safe='')}&focus={r.focus_ids}" if (r.sku or r.first_item) and r.focus_ids else "/admin/ebay-listings",
             }
         )
     n = int(rows[0].n_all)
     return _alert(
         "ended_in_stock", "warning",
-        f"{n} product{'s' if n != 1 else ''} with only ended listings that the distributor has in stock",
-        "Every listing of these products has ended, and the distributor shows enough of every part (or an approved alternative does). "
+        f"{n} product{'s' if n != 1 else ''} with an ended eBay listing that the distributor has in stock",
+        "These products have at least one ended eBay listing (some may still have a live one), and the distributor shows enough of every part (or an approved alternative does). "
         "Worth relisting or reviving one. The count is the distributor's raw stock, before the safety margin.",
         "/admin/ebay-listings", items,
     )
