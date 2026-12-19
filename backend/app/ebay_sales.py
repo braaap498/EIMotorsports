@@ -54,6 +54,7 @@ from sqlalchemy.orm import Session
 from app.auth import AuthUser, current_user, needs, require_admin, require_route_access
 from app import order_activity
 from app.database import _session_factory, get_db
+from app.ebay_listing_photos import listing_thumbs, pick_thumb
 from app.images import thumb_url
 from app.ebay_edit import NS, _ensure_zero_table, _failed, _first_message, _read_item, _trading
 from app.stock import alt_share, available_sql, lock_products, take_alternative_units, take_kit_components
@@ -1534,8 +1535,10 @@ def _query_lines(
                 thumbs[t.product_id] = thumb_url(t.image_key) or t.source_url
         except Exception:
             db.rollback()  # the list must work without photos
+    # the photo of the listing that sold (its own picture, e.g. the right color); the product's main photo when it has none
+    sold = listing_thumbs(db, [i.get("ebay_item_id") for i in items])
     for i in items:
-        i["thumb"] = thumbs.get(i["product_id"])
+        i["thumb"] = pick_thumb(sold, i.get("ebay_item_id"), thumbs.get(i["product_id"]))
     # EIO number of each order (made now if it has none), numbered oldest sale first
     oldest_first = sorted(items, key=lambda d: (d["sale_date"] is None, d["sale_date"]))
     eios = order_activity.eio_numbers(db, [("eBay", d["ebay_order_id"]) for d in oldest_first])

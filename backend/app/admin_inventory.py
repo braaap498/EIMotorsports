@@ -78,6 +78,7 @@ from sqlalchemy.orm import Session
 from app.auth import ADMIN_ROLES, AuthUser, current_user, needs, require_route_access
 from app import fulfillment, order_activity
 from app.database import get_db
+from app.ebay_listing_photos import listing_thumbs, pick_thumb
 from app.images import thumb_url
 from app.wh_counts import warehouse_counts
 from app import alternatives, amazon_sales
@@ -1498,7 +1499,8 @@ _QUEUE_UNSHIPPED = """
          null::text as custom_labels,
          null::text as ei_skus,
          (select oi.product_id from order_items oi join products p on p.id = oi.product_id
-           where oi.order_id = o.id order by oi.product_id limit 1)::bigint as first_pid
+           where oi.order_id = o.id order by oi.product_id limit 1)::bigint as first_pid,
+         null::text as first_item
   from orders o
   where o.status = 'paid' and o.shipped_at is null
     and (:q = '' or o.order_number ilike :like or o.customer_name ilike :like
@@ -1514,7 +1516,9 @@ _QUEUE_UNSHIPPED = """
          min(o.shipping_service), min(o.ship_name), min(o.ship_street1), min(o.ship_street2), min(o.ship_city), min(o.ship_state), min(o.ship_zip), min(o.ship_country), bool_or(o.ship_via_hub),
          string_agg(distinct nullif(trim(l.custom_label), ''), ', ' order by nullif(trim(l.custom_label), '')),
          string_agg(distinct nullif(p.sku, 'EI-0000000'), ', ' order by nullif(p.sku, 'EI-0000000')),
-         (array_agg(l.product_id order by l.id) filter (where l.product_id is not null))[1]::bigint
+         (array_agg(l.product_id order by l.id) filter (where l.product_id is not null))[1]::bigint,
+         -- the item number of that same first line: its listing's photo is the one shown for the order
+         (array_agg(l.ebay_item_id order by l.id) filter (where l.product_id is not null))[1]::text
   from ebay_order_lines l
   join ebay_orders o on o.id = l.order_pk
   left join products p on p.id = l.product_id
@@ -1535,7 +1539,8 @@ _QUEUE_UNSHIPPED = """
          null::text, null::text, null::text, null::text, null::text, null::text, null::text, null::text, null::boolean,
          null::text,
          null::text,
-         (array_agg(l.product_id order by l.id) filter (where l.product_id is not null))[1]::bigint
+         (array_agg(l.product_id order by l.id) filter (where l.product_id is not null))[1]::bigint,
+         null::text
   from amazon_order_lines l
   join amazon_orders o on o.id = l.order_pk
   where not o.cancelled
@@ -1695,6 +1700,8 @@ def order_queue(
     wh_name = _default_warehouse_name(db)
     eios = order_activity.eio_numbers(db, [(r.channel, r.order_ref) for r in [*pinned, *rows]])
     thumbs = _thumbs_for(db, [r.first_pid for r in [*pinned, *rows] if r.first_pid])
+    # an eBay order shows the photo of the listing that sold (the product's main photo when that listing has none of its own)
+    ebay_thumbs = listing_thumbs(db, [r.first_item for r in [*pinned, *rows] if r.channel == "eBay" and r.first_item])
     items = []
     for r in [*pinned, *rows]:
         title = (r.first_title or "").strip()
@@ -1738,7 +1745,11 @@ def order_queue(
                 "urgent_reasons": urgent.get(k, []),
                 "decision": decided.get(k),
                 "ship": _ship_of(r),
-                "thumb": thumbs.get(r.first_pid) if r.first_pid else None,
+                "thumb": (
+                    pick_thumb(ebay_thumbs, r.first_item, thumbs.get(r.first_pid) if r.first_pid else None)
+                    if r.channel == "eBay"
+                    else (thumbs.get(r.first_pid) if r.first_pid else None)
+                ),
             }
         )
     return {"total": int(main_total or 0) + len(pinned), "channels": ["Website", "eBay", "Amazon"], "items": items}
@@ -2359,7 +2370,8 @@ def ship_lines(reference: str = Query(..., max_length=100), db: Session = Depend
     rows = db.execute(
         text(
             f"select l.product_id, p.sku_display as sku, p.custom_label_sku as custom_label, p.title, p.bin_location, sum(l.quantity * coalesce(l.pieces_per_sale, 1)) as units, "
-            f"(select count(*) from product_kit_parts k where k.product_id = l.product_id) >= 2 as is_kit "
+            + ("null::text as item_id, " if amazon else "(array_agg(l.ebay_item_id order by l.id))[1]::text as item_id, ")
+            + f"(select count(*) from product_kit_parts k where k.product_id = l.product_id) >= 2 as is_kit "
             f"from {table} l join products p on p.id = l.product_id "
             f"where lower(l.{col}) = lower(:r) and l.state = 'reserved' and l.product_id is not null "
             f"group by l.product_id, p.sku_display, p.custom_label_sku, p.title, p.bin_location order by min(l.id)"
@@ -2367,12 +2379,14 @@ def ship_lines(reference: str = Query(..., max_length=100), db: Session = Depend
         {"r": ref},
     ).all()
     thumbs = _thumbs_for(db, [r.product_id for r in rows])
+    # on an eBay order the photo is the one of the listing that sold, so the picker sees the variant that was bought
+    ebay_thumbs = {} if amazon else listing_thumbs(db, [r.item_id for r in rows])
     wh = warehouse_counts(db, [r.product_id for r in rows])
     return {
         "channel": "Amazon" if amazon else "eBay",
         "items": [
             {"product_id": r.product_id, "sku": r.sku, "custom_label": r.custom_label, "title": r.title, "units": int(r.units), "is_kit": bool(r.is_kit),
-             "bin_location": r.bin_location, "thumb": thumbs.get(r.product_id), "wh": wh.get(r.product_id)}
+             "bin_location": r.bin_location, "thumb": pick_thumb(ebay_thumbs, r.item_id, thumbs.get(r.product_id)), "wh": wh.get(r.product_id)}
             for r in rows
         ],
     }

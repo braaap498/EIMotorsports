@@ -28,6 +28,15 @@ THE ALTERNATIVES MESSAGE (yellow, "notice")
   It shows when our shelf <= "alert_kit_own_max" and the distributor <= "alert_kit_dist_max" (the same two settings as the kit message, on the
   Drop ship page), at least one of the two is matched to the distributor, and the part is still in play (listed, published, or in a kit that is).
   It is always yellow: the red / orange kit message already covers a kit that cannot be made.
+
+THE CUSTOM LABEL MESSAGES (eBay, active listings only)
+  Orders find their product by the listing's item number, never by the label, so a wrong label does not break an order. But the label
+  is what shows on eBay's reports and what the order lines keep, and one push from the product page sends the PRODUCT's label to every
+  listing under it. Two messages, using the same saved copy of each listing's label that the eBay Listings page shows (uploaded report,
+  then the eBay lookup):
+    "label_differs"  orange  the listing's label is not the label of the product it is linked to (case and outer spaces ignored)
+    "label_blank"    yellow  the listing has no custom label on eBay
+  A listing we hold no saved copy of at all is skipped: its label is unknown, not blank. Fix on eBay Listings > "Update eBay label".
 """
 import logging
 import os
@@ -325,7 +334,77 @@ def _guard_rail_holds(db: Session) -> Optional[dict]:
     )
 
 
-CHECKS = (_urgent_orders, _dropship_problems, _dropship_health, _kit_parts_low, _alternatives_low, _feed_stale, _qty_push_failed, _guard_rail_holds)
+# Each active eBay listing with the label saved for it (report, then eBay lookup) next to the label of the product it is linked to.
+# has_copy is false when we hold nothing about that item number: then its label is unknown, not blank.
+_LABEL_ROWS = """
+    select x.*, count(*) over () as n_all from (
+        select distinct on (cl.id) cl.id as listing_id, cl.store, regexp_replace(cast(cl.external_id as text), '[^0-9]', '', 'g') as item_id,
+               p.id as pid, p.sku_display as sku, p.custom_label_sku as plabel,
+               (lr.item_id is not null or la.item_id is not null) as has_copy,
+               coalesce(nullif(btrim(lr.custom_label_sku), ''), nullif(btrim(la.custom_label_sku), '')) as llabel,
+               coalesce(nullif(btrim(lr.title), ''), nullif(btrim(la.title), ''), nullif(btrim(lc.title), ''), p.title) as title
+        from channel_listings cl
+        join ebay_accounts a on lower(a.store) = lower(cl.store)
+        join products p on p.id = cl.product_id
+        left join ebay_report_rows lr on lr.item_id = regexp_replace(cast(cl.external_id as text), '[^0-9]', '', 'g')
+        left join ebay_api_details la on la.item_id = regexp_replace(cast(cl.external_id as text), '[^0-9]', '', 'g')
+        left join ebay_compat_items lc on lc.item_id = regexp_replace(cast(cl.external_id as text), '[^0-9]', '', 'g')
+        where %s and regexp_replace(cast(cl.external_id as text), '[^0-9]', '', 'g') <> ''
+        order by cl.id
+    ) x where %%s order by x.store, x.sku nulls last, x.item_id limit 200
+""" % _ACTIVE_LISTING
+
+
+def _label_differs(db: Session) -> Optional[dict]:
+    rows = db.execute(
+        text(
+            _LABEL_ROWS
+            % "x.llabel is not null and nullif(btrim(x.plabel), '') is not null and lower(x.llabel) <> lower(btrim(x.plabel))"
+        )
+    ).all()
+    if not rows:
+        return None
+    items = [
+        {
+            "label": (r.sku or "") + (" · " + r.title[:60] if r.title else ""),
+            "text": f"eBay has {r.llabel}; the product has {r.plabel.strip()} (item {r.item_id}, {r.store})",
+            "href": f"/admin/ebay-listings?q={r.item_id}",
+        }
+        for r in rows
+    ]
+    n = int(rows[0].n_all)
+    return _alert(
+        "label_differs", "warning",
+        f"{n} eBay listing{'s' if n != 1 else ''} with a custom label that differs from {'their' if n != 1 else 'its'} product",
+        "Orders still match by item number, but the next label push from the product page will overwrite the eBay label on every listing under that product. "
+        "On eBay Listings, use Update eBay label if the product's label is the right one, or fix the product if eBay's is.",
+        "/admin/ebay-listings", items,
+    )
+
+
+def _label_blank(db: Session) -> Optional[dict]:
+    rows = db.execute(text(_LABEL_ROWS % "x.has_copy and x.llabel is null")).all()
+    if not rows:
+        return None
+    items = [
+        {
+            "label": (r.sku or "") + (" · " + r.title[:60] if r.title else ""),
+            "text": (f"no custom label on eBay; the product has {r.plabel.strip()}" if (r.plabel or "").strip() else "no custom label on eBay, and the product has none either")
+            + f" (item {r.item_id}, {r.store})",
+            "href": f"/admin/ebay-listings?q={r.item_id}",
+        }
+        for r in rows
+    ]
+    n = int(rows[0].n_all)
+    return _alert(
+        "label_blank", "notice",
+        f"{n} active eBay listing{'s' if n != 1 else ''} without a custom label",
+        "Their orders still match the product by item number, but the order lines and eBay's reports will show no label for them.",
+        "/admin/ebay-listings", items,
+    )
+
+
+CHECKS = (_urgent_orders, _dropship_problems, _dropship_health, _kit_parts_low, _alternatives_low, _feed_stale, _qty_push_failed, _label_differs, _label_blank, _guard_rail_holds)
 
 
 _CACHE: dict = {"at": 0.0, "value": None}

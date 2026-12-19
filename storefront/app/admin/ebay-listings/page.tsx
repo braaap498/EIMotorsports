@@ -238,7 +238,15 @@ export default function EbayLiveListingsPage() {
     const saved = loadSaved<{ store: string; q: string; sort: string; offset: number; statusF?: string }>("ebay-listings");
     const names = stores.map((x) => x.store);
     const first = names.includes(mainStore) ? mainStore : names[0];
-    if (saved && (saved.store === ALL || names.includes(saved.store))) {
+    // Opened from a Dashboard message (/admin/ebay-listings?q=<item number>): search every store for that listing.
+    const urlQ = (new URLSearchParams(window.location.search).get("q") ?? "").trim();
+    if (urlQ) {
+      setStore(ALL);
+      setQ(urlQ);
+      setSort("newest");
+      setStatusF("all");
+      void loadRepo(0, { store: ALL, q: urlQ, sort: "newest", statusF: "all" });
+    } else if (saved && (saved.store === ALL || names.includes(saved.store))) {
       setStore(saved.store);
       setQ(saved.q);
       setSort(saved.sort);
