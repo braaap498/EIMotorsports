@@ -32,6 +32,8 @@ from typing import Optional
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.stock import shelf_sql
+
 log = logging.getLogger(__name__)
 
 DECISIONS = ("dropship", "stock")
@@ -139,10 +141,14 @@ def distributor_availability(db: Session, product_ids) -> dict[int, dict]:
 
 def shortages(db: Session) -> list:
     """Every paid, not-yet-picked reservation (website and eBay together) that the shelf cannot cover, oldest order first
-    getting the shelf. One row per order and part with the units it is short."""
+    getting the shelf. One row per order and part with the units it is short.
+
+    What is on the shelf is stock.shelf_sql, the same count the rest of the app uses: a product's saved quantity, but for a KIT (two
+    or more distributor parts) the number of complete kits our single-part products can make. The number saved on the kit itself is
+    not used, so raising the quantity of a kit's parts clears the shortage."""
     return db.execute(
         text(
-            """
+            f"""
             with res as (
               select r.id as rid, r.product_id, r.quantity, 'Website'::text as channel, o.order_number as order_ref,
                      coalesce(o.paid_at, now()) as placed_at
@@ -164,9 +170,9 @@ def shortages(db: Session) -> list:
             )
             select run.channel, run.order_ref, run.product_id, p.sku_display as sku,
                    run.quantity::int as ordered,
-                   greatest(0, least(run.quantity, run.running - coalesce(p.quantity_on_hand, 0)))::int as short
+                   greatest(0, least(run.quantity, run.running - {shelf_sql('p')}))::int as short
             from run join products p on p.id = run.product_id
-            where run.running - coalesce(p.quantity_on_hand, 0) > 0
+            where run.running - {shelf_sql('p')} > 0
             order by run.channel, run.order_ref, run.product_id
             """
         )
