@@ -37,6 +37,13 @@ THE CUSTOM LABEL MESSAGES (eBay, active listings only)
     "label_differs"  orange  the listing's label is not the label of the product it is linked to (case and outer spaces ignored)
     "label_blank"    yellow  the listing has no custom label on eBay
   A listing we hold no saved copy of at all is skipped: its label is unknown, not blank. Fix on eBay Listings > "Update eBay label".
+
+THE "ENDED BUT IN STOCK" MESSAGE
+  "ended_in_stock"  yellow  a product whose eBay listings have ALL ended (none is live) that the distributor can supply right now.
+    A single part qualifies when the distributor has at least the pieces one sale needs. A kit qualifies when EVERY piece has that
+    many; a piece the distributor is out of still passes when an approved alternative (part_alternatives, straight 1-for-1 pair) has
+    them at the distributor. The distributor's stock is the raw feed count: Automatic Distributors Indiana + Nevada, Rocky Mountain
+    ATV's total. The safety margin and our own shelf are not counted. The kits' worth shown is the scarcest piece, own plus alternative.
 """
 import logging
 import os
@@ -49,6 +56,7 @@ from sqlalchemy.orm import Session
 
 from app.auth import needs, require_route_access
 from app.availability import (
+    RM_SUPPLIER,
     SUPPLIER,
     _ACTIVE_LISTING,
     _int_setting,
@@ -404,7 +412,76 @@ def _label_blank(db: Session) -> Optional[dict]:
     )
 
 
-CHECKS = (_urgent_orders, _dropship_problems, _dropship_health, _kit_parts_low, _alternatives_low, _feed_stale, _qty_push_failed, _label_differs, _label_blank, _guard_rail_holds)
+def _ended_in_stock(db: Session) -> Optional[dict]:
+    def stock(si: str) -> str:
+        return (
+            f"(case when {si}.supplier = '{SUPPLIER}' then coalesce({si}.qty_indiana, 0) + coalesce({si}.qty_nevada, 0) "
+            f"when {si}.supplier = '{RM_SUPPLIER}' then coalesce({si}.qty_other, 0) else 0 end)"
+        )
+
+    digits = "regexp_replace(cast(cl.external_id as text), '[^0-9]', '', 'g')"
+    ended = f"from channel_listings cl join ebay_accounts a on lower(a.store) = lower(cl.store) where cl.product_id = c.id and not coalesce(({_ACTIVE_LISTING}), false)"
+    rows = db.execute(
+        text(
+            "with cand as ("
+            " select p.id, p.sku_display as sku, p.title from products p"
+            " where exists (select 1 from channel_listings cl join ebay_accounts a on lower(a.store) = lower(cl.store)"
+            f"   where cl.product_id = p.id and not coalesce(({_ACTIVE_LISTING}), false))"
+            f"   and not exists (select 1 from channel_listings cl where cl.product_id = p.id and {_ACTIVE_LISTING})"
+            "   and exists (select 1 from product_kit_parts z where z.product_id = p.id)"
+            "), pl as ("
+            " select k.product_id, greatest(coalesce(k.quantity, 1), 1) as need,"
+            f"  coalesce({stock('si')}, 0) as own,"
+            # the best approved alternative's distributor stock (straight 1-for-1 pairs between single-part products only)
+            "  coalesce((select max(" + stock("sa") + ")"
+            "    from product_kit_parts k2 join products p2 on p2.id = k2.product_id"
+            "    join part_alternatives pa on (pa.product_a = p2.id or pa.product_b = p2.id)"
+            "    join products p3 on p3.id = (case when pa.product_a = p2.id then pa.product_b else pa.product_a end)"
+            "    join product_kit_parts k3 on k3.product_id = p3.id"
+            f"    join supplier_items sa on sa.id = k3.supplier_item_id and sa.active and sa.supplier in ('{SUPPLIER}', '{RM_SUPPLIER}')"
+            f"    where {same_part_sql('k', 'k2')} and p2.id <> k.product_id and p3.id <> k.product_id"
+            "      and (select count(*) from product_kit_parts z where z.product_id = p2.id) = 1"
+            "      and (select count(*) from product_kit_parts z where z.product_id = p3.id) = 1"
+            "      and pa.qty_ratio = 1), 0) as alt"
+            " from product_kit_parts k join cand on cand.id = k.product_id"
+            f" left join supplier_items si on si.id = k.supplier_item_id and si.active and si.supplier in ('{SUPPLIER}', '{RM_SUPPLIER}')"
+            ")"
+            " select c.id, c.sku, c.title, count(*) as parts,"
+            "  cast(min(floor(cast(pl.own + pl.alt as numeric) / pl.need)) as integer) as kits,"
+            "  bool_or(pl.own < pl.need) as uses_alt,"
+            f"  (select string_agg(distinct {digits}, ', ') {ended}) as item_ids,"
+            f"  (select min({digits}) {ended}) as first_item,"
+            f"  (select string_agg(distinct cl.store, ', ') {ended}) as stores,"
+            "  count(*) over () as n_all"
+            " from cand c join pl on pl.product_id = c.id"
+            " group by c.id, c.sku, c.title"
+            " having min(floor(cast(pl.own + pl.alt as numeric) / pl.need)) >= 1"
+            " order by c.title, c.id limit 500"
+        )
+    ).all()
+    if not rows:
+        return None
+    items = []
+    for r in rows:
+        what = f"kit of {r.parts}" if r.parts > 1 else "single part"
+        items.append(
+            {
+                "label": (r.sku or "") + (" · " + r.title[:60] if r.title else ""),
+                "text": f"{what}: the distributor can make {r.kits} ({'an alternative covers a part; ' if r.uses_alt else ''}ended: item {r.item_ids}, {r.stores})",
+                "href": f"/admin/ebay-listings?q={r.first_item}&focus={r.first_item}" if r.first_item else "/admin/ebay-listings",
+            }
+        )
+    n = int(rows[0].n_all)
+    return _alert(
+        "ended_in_stock", "warning",
+        f"{n} product{'s' if n != 1 else ''} with only ended listings that the distributor has in stock",
+        "Every listing of these products has ended, and the distributor shows enough of every part (or an approved alternative does). "
+        "Worth relisting or reviving one. The count is the distributor's raw stock, before the safety margin.",
+        "/admin/ebay-listings", items,
+    )
+
+
+CHECKS = (_urgent_orders, _dropship_problems, _dropship_health, _kit_parts_low, _alternatives_low, _feed_stale, _qty_push_failed, _label_differs, _label_blank, _ended_in_stock, _guard_rail_holds)
 
 
 _CACHE: dict = {"at": 0.0, "value": None}
