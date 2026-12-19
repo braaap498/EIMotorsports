@@ -843,6 +843,14 @@ def api_listing_dropship(listing_id: int, body: OnIn, db: Session = Depends(get_
     return {"dropship_ok": body.on, "queued": queued}
 
 
+# An ended listing that was already brought back: the same product has an active listing in the same store with the same
+# pieces per sale (a relist on eBay leaves the old ended row behind, next to the new item number). cl is the ended listing.
+_REPLACED = (
+    "exists (select 1 from channel_listings rx where rx.product_id = cl.product_id and lower(rx.store) = lower(cl.store)"
+    " and lower(coalesce(rx.status, '')) = 'active' and coalesce(rx.pieces_per_sale, 1) = coalesce(cl.pieces_per_sale, 1))"
+)
+
+
 @router.get("/products")
 def api_products(
     q: Optional[str] = Query(None, max_length=100),
@@ -863,7 +871,7 @@ def api_products(
     # listings have all ended can still be found (they show as ended, with no Drop ship tick).
     where = [f"exists (select 1 from channel_listings cl where cl.product_id = p.id{'' if all_listings else f' and {_ACTIVE_LISTING}'})"]
     if show == "ended":
-        where = [f"exists (select 1 from channel_listings cl where cl.product_id = p.id and not coalesce(({_ACTIVE_LISTING}), false))"]
+        where = [f"exists (select 1 from channel_listings cl where cl.product_id = p.id and not coalesce(({_ACTIVE_LISTING}), false) and not {_REPLACED})"]
     ticked = f"(coalesce(p.dropship_ok, false) or exists (select 1 from channel_listings c2 where c2.product_id = p.id and c2.dropship_ok and {_ACTIVE_LISTING.replace('cl.', 'c2.')}))"
     if show == "on":
         where.append(ticked)
@@ -926,6 +934,8 @@ def api_products(
                 "(select nullif(btrim(lc.title), '') from ebay_compat_items lc where lc.item_id = regexp_replace(cast(cl.external_id as text), '[^0-9]', '', 'g') limit 1)"
                 ") as listing_title "
                 f"from channel_listings cl where cl.product_id in :ids{'' if all_listings else f' and {_ACTIVE_LISTING}'} "
+                # an ended listing that was already brought back (an active one in the same store, same pieces per sale) is not listed
+                f"and (({_ACTIVE_LISTING}) or not {_REPLACED}) "
                 f"order by (not ({_ACTIVE_LISTING})), cl.store, cl.id"
             ).bindparams(bindparam("ids", expanding=True)),
             {"ids": ids},
