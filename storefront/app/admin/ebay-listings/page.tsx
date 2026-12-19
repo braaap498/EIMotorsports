@@ -119,6 +119,8 @@ export default function EbayLiveListingsPage() {
   const [stores, setStores] = useState<Store[]>([]);
   const [store, setStore] = useState("");
   const [q, setQ] = useState("");
+  const [focusItem, setFocusItem] = useState(""); // an item number to show highlighted (opened from a Dashboard message)
+  const focusRef = useRef<HTMLSpanElement | null>(null);
   const [sort, setSort] = useState("newest");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -239,7 +241,9 @@ export default function EbayLiveListingsPage() {
     const names = stores.map((x) => x.store);
     const first = names.includes(mainStore) ? mainStore : names[0];
     // Opened from a Dashboard message (/admin/ebay-listings?q=<item number>): search every store for that listing.
-    const urlQ = (new URLSearchParams(window.location.search).get("q") ?? "").trim();
+    const urlParams = new URLSearchParams(window.location.search);
+    const urlQ = (urlParams.get("q") ?? "").trim();
+    setFocusItem((urlParams.get("focus") ?? "").replace(/[^0-9]/g, ""));
     if (urlQ) {
       setStore(ALL);
       setQ(urlQ);
@@ -259,6 +263,11 @@ export default function EbayLiveListingsPage() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stores]);
+
+  // Opened from a Dashboard message: bring the highlighted listing into view once it is on the page.
+  useEffect(() => {
+    if (focusItem && repo) focusRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [repo, focusItem]);
 
   // The list follows the search box: a short pause after the last keystroke reads it again from the first page.
   // The store, Show and Order boxes read it as soon as they change. Nothing happens until the first read is done.
@@ -1453,9 +1462,11 @@ export default function EbayLiveListingsPage() {
                     const rowStore = stores.find((x) => x.store.toLowerCase() === it.store.toLowerCase());
                     const canEdit = rowStore?.authorized;
                     const editHref = `/admin/ebay-edit?store=${encodeURIComponent(it.store)}&item=${it.item_id}`;
+                    const focused = focusItem !== "" && it.item_id === focusItem;
                     return (
-                      <ClickRow key={it.listing_id} className="align-top" href={canEdit ? editHref : undefined}>
-                        <td className="px-2 py-2">
+                      <ClickRow key={it.listing_id} className={focused ? "align-top !bg-amber-100" : "align-top"} href={canEdit ? editHref : undefined}>
+                        <td className={focused ? "border-l-4 border-amber-500 px-2 py-2" : "px-2 py-2"}>
+                          {focused && <span ref={focusRef} />}
                           <input
                             type="checkbox"
                             aria-label={`Select ${it.item_id}`}

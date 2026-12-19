@@ -368,7 +368,7 @@ def _label_differs(db: Session) -> Optional[dict]:
         {
             "label": (r.sku or "") + (" · " + r.title[:60] if r.title else ""),
             "text": f"eBay has {r.llabel}; the product has {r.plabel.strip()} (item {r.item_id}, {r.store})",
-            "href": f"/admin/ebay-listings?q={r.item_id}",
+            "href": f"/admin/ebay-listings?q={r.item_id}&focus={r.item_id}",
         }
         for r in rows
     ]
@@ -391,7 +391,7 @@ def _label_blank(db: Session) -> Optional[dict]:
             "label": (r.sku or "") + (" · " + r.title[:60] if r.title else ""),
             "text": (f"no custom label on eBay; the product has {r.plabel.strip()}" if (r.plabel or "").strip() else "no custom label on eBay, and the product has none either")
             + f" (item {r.item_id}, {r.store})",
-            "href": f"/admin/ebay-listings?q={r.item_id}",
+            "href": f"/admin/ebay-listings?q={r.item_id}&focus={r.item_id}",
         }
         for r in rows
     ]
