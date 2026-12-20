@@ -869,7 +869,7 @@ def replaced_listing_ids(db: Session, product_ids: Optional[list] = None) -> set
         text(
             f"select cl.id, cl.product_id, lower(btrim(cl.store)) as st, ({_ACTIVE_LISTING}) as act, "
             # letters and digits only, so spacing, punctuation or an invisible character cannot make two same-looking titles differ
-            f"nullif(regexp_replace(lower({_LISTING_TITLE_SQL}), '[^a-z0-9]+', '', 'g'), '') as t "
+            f"nullif(regexp_replace(lower({_LISTING_TITLE_SQL}), '[^a-z0-9]+', '', 'g'), '') as title_key "
             "from channel_listings cl "
             "where cl.product_id in (select z.product_id from channel_listings z group by z.product_id "
             "having bool_or(lower(coalesce(z.status, '')) = 'active') and bool_or(lower(coalesce(z.status, '')) <> 'active')) "
@@ -877,8 +877,8 @@ def replaced_listing_ids(db: Session, product_ids: Optional[list] = None) -> set
         ),
         params,
     ).all()
-    active_keys = {(r.product_id, r.st, r.t) for r in rows if r.act and r.t}
-    return {r.id for r in rows if not r.act and r.t and (r.product_id, r.st, r.t) in active_keys}
+    active_keys = {(r.product_id, r.st, r.title_key) for r in rows if r.act and r.title_key}
+    return {r.id for r in rows if not r.act and r.title_key and (r.product_id, r.st, r.title_key) in active_keys}
 
 
 @router.get("/products")
