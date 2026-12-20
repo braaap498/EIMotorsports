@@ -366,6 +366,27 @@ def search_products(
             thumbs[t.product_id] = thumb_url(t.image_key) or t.source_url
     for i in items:
         i["thumb"] = thumbs.get(i["id"])
+    # who supplies each part: the catalog its pieces come from (Automatic Distributors, Rocky Mountain ATV) or a saved part's distributor
+    from app.availability import SUPPLIER_NAMES
+
+    dist: dict = {}
+    if items:
+        ids = [i["id"] for i in items]
+        for d in db.execute(
+            text(
+                "select k.product_id, si.supplier as sup, null as dname from product_kit_parts k join supplier_items si on si.id = k.supplier_item_id "
+                "where k.product_id = any(cast(:ids as bigint[])) "
+                "union all "
+                "select k.product_id, null, d.name from product_kit_parts k join manual_catalog_items mi on mi.id = k.manual_item_id "
+                "join po_distributors d on d.id = mi.distributor_id where k.product_id = any(cast(:ids as bigint[]))"
+            ),
+            {"ids": ids},
+        ).all():
+            name = (SUPPLIER_NAMES.get(d.sup, d.sup) if d.sup else d.dname) or ""
+            if name and name not in dist.setdefault(d.product_id, []):
+                dist[d.product_id].append(name)
+    for i in items:
+        i["distributor"] = " / ".join(dist.get(i["id"], [])) or None
     return {"items": items, "total": int(total)}
 
 

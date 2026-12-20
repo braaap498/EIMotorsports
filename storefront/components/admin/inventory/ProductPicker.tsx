@@ -14,6 +14,7 @@ export type PickRow = {
   custom_label?: string | null;
   barcode_count: number;
   thumb?: string | null;
+  distributor?: string | null; // who supplies the part (Automatic Distributors, Rocky Mountain ATV, ...)
 };
 
 type SortKey = "sku" | "label" | "title" | "bin" | "qty" | "barcodes";
@@ -232,7 +233,7 @@ export default function ProductPicker({
                 <span className="min-w-0 flex-1">
                   <span className="block font-medium">{r.title}</span>
                   <span className="block text-xs text-gray-500">
-                    {r.sku} · on hand {r.quantity_on_hand ?? 0}
+                    {r.sku}{r.distributor ? ` · ${r.distributor}` : ""} · on hand {r.quantity_on_hand ?? 0}
                     {r.bin_location ? ` · bin ${r.bin_location}` : ""} · {r.barcode_count} barcode
                     {r.barcode_count === 1 ? "" : "s"}
                   </span>
