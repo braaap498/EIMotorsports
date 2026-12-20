@@ -868,7 +868,8 @@ def replaced_listing_ids(db: Session, product_ids: Optional[list] = None) -> set
     rows = db.execute(
         text(
             f"select cl.id, cl.product_id, lower(cl.store) as st, ({_ACTIVE_LISTING}) as act, "
-            f"nullif(lower(btrim({_LISTING_TITLE_SQL})), '') as t "
+            # letters and digits only, so spacing, punctuation or an invisible character cannot make two same-looking titles differ
+            f"nullif(regexp_replace(lower({_LISTING_TITLE_SQL}), '[^a-z0-9]+', '', 'g'), '') as t "
             "from channel_listings cl "
             "where cl.product_id in (select z.product_id from channel_listings z group by z.product_id "
             "having bool_or(lower(coalesce(z.status, '')) = 'active') and bool_or(lower(coalesce(z.status, '')) <> 'active')) "
