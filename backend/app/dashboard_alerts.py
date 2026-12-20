@@ -439,7 +439,14 @@ def _ended_in_stock(db: Session) -> Optional[dict]:
             "   and exists (select 1 from product_kit_parts z where z.product_id = p.id)"
             "), pl as ("
             " select k.product_id, greatest(coalesce(k.quantity, 1), 1) as need,"
-            f"  coalesce({stock('si')}, 0) as own,"
+            # A piece with no live distributor catalog item (a manual part, or one not matched) is not monitored at the distributor,
+            # so it counts OUR shelf (parts set aside taken off), the same way the kit's own-shelf count does.
+            "  (case when si.id is null then coalesce((select sum(greatest(0, coalesce(p2s.quantity_on_hand, 0) - " + set_aside_sql("p2s") + ") * greatest(coalesce(k2s.quantity, 1), 1))"
+            "    from product_kit_parts k2s join products p2s on p2s.id = k2s.product_id"
+            f"    where {same_part_sql('k', 'k2s')} and p2s.id <> k.product_id"
+            "      and (select count(*) from product_kit_parts k3s where k3s.product_id = p2s.id) = 1), 0)"
+            f"   else coalesce({stock('si')}, 0) end) as own,"
+            "  (si.id is null) as shelf,"
             # the best approved alternative's distributor stock (straight 1-for-1 pairs between single-part products only)
             "  coalesce((select max(" + stock("sa") + ")"
             "    from product_kit_parts k2 join products p2 on p2.id = k2.product_id"
@@ -457,6 +464,7 @@ def _ended_in_stock(db: Session) -> Optional[dict]:
             " select c.id, c.sku, c.title, count(*) as parts,"
             "  cast(min(floor(cast(pl.own + pl.alt as numeric) / pl.need)) as integer) as kits,"
             "  bool_or(pl.own < pl.need) as uses_alt,"
+            "  bool_or(pl.shelf) as uses_shelf,"
             f"  (select string_agg(distinct {digits}, ', ') {ended}) as item_ids,"
             f"  (select min({digits}) {ended}) as first_item,"
             f"  (select string_agg(distinct cl.store, ', ') {ended}) as stores,"
@@ -481,7 +489,7 @@ def _ended_in_stock(db: Session) -> Optional[dict]:
         items.append(
             {
                 "label": (r.sku or "") + (" · " + r.title if r.title else ""),
-                "text": f"{what}: {r.ended_n} ended listing{'s' if r.ended_n != 1 else ''}, the distributor can make {r.kits} ({'an alternative covers a part; ' if r.uses_alt else ''}{(str(r.live) + ' still live; ') if r.live else ''}ended: {ended_txt}, {r.stores})",
+                "text": f"{what}: {r.ended_n} ended listing{'s' if r.ended_n != 1 else ''}, the distributor can make {r.kits} ({'an alternative covers a part; ' if r.uses_alt else ''}{'our stock covers a part the distributor does not track; ' if r.uses_shelf else ''}{(str(r.live) + ' still live; ') if r.live else ''}ended: {ended_txt}, {r.stores})",
                 # Opens eBay Listings searching the product's SKU (all its listings show), the ended ones highlighted and listed first.
                 "href": f"/admin/ebay-listings?q={quote(r.sku, safe='')}&ended={quote(r.sku, safe='')}" if r.sku else (f"/admin/ebay-listings?q={r.first_item}&focus={r.first_item}" if r.first_item else "/admin/ebay-listings"),
             }
@@ -491,7 +499,7 @@ def _ended_in_stock(db: Session) -> Optional[dict]:
     return _alert(
         "ended_in_stock", "warning",
         f"{ln} ended eBay listing{'s' if ln != 1 else ''} not yet relisted that the distributor has in stock ({n} product{'s' if n != 1 else ''})",
-        "The count is ended listings, listed under their products. These products have ended listings that have not been brought back (no active listing of the same product with the same title in that store), and the distributor shows enough of every part (or an approved alternative does). "
+        "The count is ended listings, listed under their products. These products have ended listings that have not been brought back (no active listing of the same product with the same title in that store), and the distributor shows enough of every part (or an approved alternative does; a part the distributor does not track, such as a manual part, counts our own stock instead). "
         "Worth relisting or reviving one. The count is the distributor's raw stock, before the safety margin.",
         "/admin/ebay-listings", items,
     )
