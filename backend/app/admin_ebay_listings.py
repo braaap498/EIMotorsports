@@ -42,6 +42,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app.availability import dropship_qty_sql as _dropship_qty_sql
+from app.availability import replaced_listing_ids
 
 from app.auth import AuthUser, require_admin
 from app.database import get_db, get_engine
@@ -516,10 +517,6 @@ def repo_listings(
                             when {_L_QTY_FROM_EBAY} then {_L_EBAY_QTY} else p.quantity_on_hand end as quantity_shown,
                        ({_L_QTY_FROM_EBAY} and not {_L_IS_DROPSHIP}) as qty_from_ebay,
                        {edits_sql} as unsent_edits,
-                       (lower(coalesce(cl.status, '')) <> 'active' and exists (
-                          select 1 from channel_listings rx where rx.product_id = cl.product_id and lower(rx.store) = lower(cl.store)
-                            and lower(coalesce(rx.status, '')) = 'active'
-                            and coalesce(rx.pieces_per_sale, 1) = coalesce(cl.pieces_per_sale, 1))) as replaced,
                        (select count(*) from channel_listings x where x.product_id = p.id) as product_listings,
                        case
                          when exists (select 1 from channel_listings x where x.product_id = p.id
@@ -551,6 +548,8 @@ def repo_listings(
         ).all()
         pos = {i: n for n, i in enumerate(ids)}
         rows = sorted(rows, key=lambda r: pos.get(r.listing_id, 0))
+    # ended listings of this page that were already brought back (same product, store and title as an active listing)
+    brought_back = replaced_listing_ids(db, sorted({int(r.product_id) for r in rows if r.product_id is not None})) if rows else set()
     items = []
     for r in rows:
         d = dict(r._mapping)
@@ -577,8 +576,8 @@ def repo_listings(
                 "status": (d["status"] or "").strip() or None,
                 "active": (d["status"] or "").strip().lower() == "active",
                 "unsent_edits": bool(d["unsent_edits"]),
-                # an ended listing whose product already has an active listing in the same store (same pieces per sale): it was brought back
-                "replaced": bool(d["replaced"]),
+                # an ended listing that was relisted: an active listing of the same product, store and title exists
+                "replaced": d["listing_id"] in brought_back,
                 "api_type": d["api_type"],
                 "product_id": d["product_id"],
                 "image_url": thumb_url(k) if k else None,

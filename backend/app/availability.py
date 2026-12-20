@@ -843,12 +843,41 @@ def api_listing_dropship(listing_id: int, body: OnIn, db: Session = Depends(get_
     return {"dropship_ok": body.on, "queued": queued}
 
 
-# An ended listing that was already brought back: the same product has an active listing in the same store with the same
-# pieces per sale (a relist on eBay leaves the old ended row behind, next to the new item number). cl is the ended listing.
-_REPLACED = (
-    "exists (select 1 from channel_listings rx where rx.product_id = cl.product_id and lower(rx.store) = lower(cl.store)"
-    " and lower(coalesce(rx.status, '')) = 'active' and coalesce(rx.pieces_per_sale, 1) = coalesce(cl.pieces_per_sale, 1))"
+# The listing's OWN title (what we saved about that item number: uploaded report, then the eBay lookup, then the compat import).
+_LISTING_TITLE_SQL = (
+    "coalesce("
+    "(select nullif(btrim(lr.title), '') from ebay_report_rows lr where lr.item_id = regexp_replace(cast(cl.external_id as text), '[^0-9]', '', 'g') limit 1), "
+    "(select nullif(btrim(la.title), '') from ebay_api_details la where la.item_id = regexp_replace(cast(cl.external_id as text), '[^0-9]', '', 'g') limit 1), "
+    "(select nullif(btrim(lc.title), '') from ebay_compat_items lc where lc.item_id = regexp_replace(cast(cl.external_id as text), '[^0-9]', '', 'g') limit 1))"
 )
+
+
+def replaced_listing_ids(db: Session, product_ids: Optional[list] = None) -> set:
+    """Ids of ended listings that were already brought back: the same product has an ACTIVE listing in the same store with the
+    same title (a relist on eBay leaves the old ended row behind, next to the new item number). A product can have many
+    listings with different titles (fitment variants), so one active listing never covers the others; an ended listing with no
+    known title is never counted as brought back."""
+    params: dict = {}
+    scope = ""
+    if product_ids is not None:
+        ids = [int(x) for x in product_ids]
+        if not ids:
+            return set()
+        scope = "and cl.product_id = any(cast(:ids as bigint[])) "
+        params["ids"] = ids
+    rows = db.execute(
+        text(
+            f"select cl.id, cl.product_id, lower(cl.store) as st, ({_ACTIVE_LISTING}) as act, "
+            f"nullif(lower(btrim({_LISTING_TITLE_SQL})), '') as t "
+            "from channel_listings cl "
+            "where cl.product_id in (select z.product_id from channel_listings z group by z.product_id "
+            "having bool_or(lower(coalesce(z.status, '')) = 'active') and bool_or(lower(coalesce(z.status, '')) <> 'active')) "
+            f"{scope}"
+        ),
+        params,
+    ).all()
+    active_keys = {(r.product_id, r.st, r.t) for r in rows if r.act and r.t}
+    return {r.id for r in rows if not r.act and r.t and (r.product_id, r.st, r.t) in active_keys}
 
 
 @router.get("/products")
@@ -871,7 +900,8 @@ def api_products(
     # listings have all ended can still be found (they show as ended, with no Drop ship tick).
     where = [f"exists (select 1 from channel_listings cl where cl.product_id = p.id{'' if all_listings else f' and {_ACTIVE_LISTING}'})"]
     if show == "ended":
-        where = [f"exists (select 1 from channel_listings cl where cl.product_id = p.id and not coalesce(({_ACTIVE_LISTING}), false) and not {_REPLACED})"]
+        where = [f"exists (select 1 from channel_listings cl where cl.product_id = p.id and not coalesce(({_ACTIVE_LISTING}), false) and not (cl.id = any(cast(:rep as bigint[]))))"]
+        params["rep"] = sorted(replaced_listing_ids(db))
     ticked = f"(coalesce(p.dropship_ok, false) or exists (select 1 from channel_listings c2 where c2.product_id = p.id and c2.dropship_ok and {_ACTIVE_LISTING.replace('cl.', 'c2.')}))"
     if show == "on":
         where.append(ticked)
@@ -921,6 +951,7 @@ def api_products(
     ).all()
     ids = [r.id for r in rows]
     listings: dict[int, list] = {}
+    brought_back = replaced_listing_ids(db, ids) if (ids and all_listings) else set()
     if ids:
         for l in db.execute(
             text(
@@ -934,12 +965,12 @@ def api_products(
                 "(select nullif(btrim(lc.title), '') from ebay_compat_items lc where lc.item_id = regexp_replace(cast(cl.external_id as text), '[^0-9]', '', 'g') limit 1)"
                 ") as listing_title "
                 f"from channel_listings cl where cl.product_id in :ids{'' if all_listings else f' and {_ACTIVE_LISTING}'} "
-                # an ended listing that was already brought back (an active one in the same store, same pieces per sale) is not listed
-                f"and (({_ACTIVE_LISTING}) or not {_REPLACED}) "
                 f"order by (not ({_ACTIVE_LISTING})), cl.store, cl.id"
             ).bindparams(bindparam("ids", expanding=True)),
             {"ids": ids},
         ).all():
+            if l.id in brought_back:  # an ended listing that was already relisted (same store, same title) is not shown
+                continue
             listings.setdefault(l.product_id, []).append(
                 {"listing_id": l.id, "store": l.store, "item_id": l.item_id, "dropship_ok": bool(l.dropship_ok),
                  "pieces_per_sale": pieces_of(l.pieces_per_sale), "status": (l.status or "").lower() or "unknown",

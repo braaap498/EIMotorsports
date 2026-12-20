@@ -40,7 +40,7 @@ THE CUSTOM LABEL MESSAGES (eBay, active listings only)
 
 THE "ENDED BUT IN STOCK" MESSAGE
   "ended_in_stock"  yellow  a product with at least one ended eBay listing that has NOT been brought back (no active listing of the same product in the same
-    store with the same pieces per sale; a relist on eBay leaves the old ended row next to the new item number) that the distributor can supply now.
+    store and title; a relist on eBay leaves the old ended row next to the new item number) that the distributor can supply now.
     A single part qualifies when the distributor has at least the pieces one sale needs. A kit qualifies when EVERY piece has that
     many; a piece the distributor is out of still passes when an approved alternative (part_alternatives, straight 1-for-1 pair) has
     them at the distributor. The distributor's stock is the raw feed count: Automatic Distributors Indiana + Nevada, Rocky Mountain
@@ -66,6 +66,7 @@ from app.availability import (
     dist_sql,
     dist_usable_sql,
     linked_sql,
+    replaced_listing_ids,
 )
 from app.database import get_db
 from app.stock import same_part_sql, set_aside_sql
@@ -423,26 +424,18 @@ def _ended_in_stock(db: Session) -> Optional[dict]:
 
     digits = "regexp_replace(cast(cl.external_id as text), '[^0-9]', '', 'g')"
 
-    def not_replaced(pid: str) -> str:
-        # An ended listing counts as already brought back when the same product has an active listing in the same store
-        # with the same pieces per sale (a relist on eBay leaves the old ended row behind next to the new item number).
-        return (
-            "not exists (select 1 from channel_listings rx"
-            f" where rx.product_id = {pid} and lower(rx.store) = lower(cl.store)"
-            " and lower(coalesce(rx.status, '')) = 'active'"
-            " and coalesce(rx.pieces_per_sale, 1) = coalesce(cl.pieces_per_sale, 1))"
-        )
-
+    # Ended listings already brought back (an active listing of the same product, store and title): they do not count.
+    rep = sorted(replaced_listing_ids(db))
     ended = (
         "from channel_listings cl join ebay_accounts a on lower(a.store) = lower(cl.store)"
-        f" where cl.product_id = c.id and not coalesce(({_ACTIVE_LISTING}), false) and {not_replaced('c.id')}"
+        f" where cl.product_id = c.id and not coalesce(({_ACTIVE_LISTING}), false) and not (cl.id = any(cast(:rep as bigint[])))"
     )
     rows = db.execute(
         text(
             "with cand as ("
             " select p.id, p.sku_display as sku, p.title from products p"
             " where exists (select 1 from channel_listings cl join ebay_accounts a on lower(a.store) = lower(cl.store)"
-            f"   where cl.product_id = p.id and not coalesce(({_ACTIVE_LISTING}), false) and {not_replaced('p.id')})"
+            f"   where cl.product_id = p.id and not coalesce(({_ACTIVE_LISTING}), false) and not (cl.id = any(cast(:rep as bigint[]))))"
             "   and exists (select 1 from product_kit_parts z where z.product_id = p.id)"
             "), pl as ("
             " select k.product_id, greatest(coalesce(k.quantity, 1), 1) as need,"
@@ -473,7 +466,8 @@ def _ended_in_stock(db: Session) -> Optional[dict]:
             " group by c.id, c.sku, c.title"
             " having min(floor(cast(pl.own + pl.alt as numeric) / pl.need)) >= 1"
             " order by c.sku nulls last, c.title, c.id limit 500"
-        )
+        ),
+        {"rep": rep},
     ).all()
     if not rows:
         return None
@@ -494,7 +488,7 @@ def _ended_in_stock(db: Session) -> Optional[dict]:
     return _alert(
         "ended_in_stock", "warning",
         f"{n} product{'s' if n != 1 else ''} with an ended eBay listing not yet relisted that the distributor has in stock",
-        "These products have an ended eBay listing that has not been brought back (no active listing in the same store with the same pieces per sale), and the distributor shows enough of every part (or an approved alternative does). "
+        "These products have an ended eBay listing that has not been brought back (no active listing of the same product with the same title in that store), and the distributor shows enough of every part (or an approved alternative does). "
         "Worth relisting or reviving one. The count is the distributor's raw stock, before the safety margin.",
         "/admin/ebay-listings", items,
     )
