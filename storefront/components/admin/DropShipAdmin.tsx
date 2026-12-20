@@ -635,6 +635,18 @@ function ProductsTab({ avail, setMsg }: { avail: Avail | null; setMsg: (m: { kin
         })}
         {data && data.items.length === 0 && !loading && <p className="text-sm text-gray-500">Nothing here.</p>}
       </div>
+      {/* the same page controls under the list; changing page from down here returns to the top of the new page */}
+      {data && data.items.length > 0 && (
+        <Pager
+          total={data.total}
+          limit={PER}
+          offset={offset}
+          onChange={(o) => {
+            setOffset(o);
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }}
+        />
+      )}
     </div>
   );
 }
