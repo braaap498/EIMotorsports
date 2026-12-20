@@ -461,6 +461,8 @@ def _ended_in_stock(db: Session) -> Optional[dict]:
             f"  (select min({digits}) {ended}) as first_item,"
             f"  (select string_agg(distinct cl.store, ', ') {ended}) as stores,"
             f"  (select count(*) from channel_listings cl where cl.product_id = c.id and {_ACTIVE_LISTING}) as live,"
+            f"  (select count(*) {ended}) as ended_n,"
+            f"  sum((select count(*) {ended})) over () as n_ended,"
             "  count(*) over () as n_all"
             " from cand c join pl on pl.product_id = c.id"
             " group by c.id, c.sku, c.title"
@@ -475,20 +477,21 @@ def _ended_in_stock(db: Session) -> Optional[dict]:
     for r in rows:
         what = f"kit of {r.parts}" if r.parts > 1 else "single part"
         ids = [v for v in (r.item_ids or "").split(", ") if v]
-        ended_txt = ("item " + ", ".join(ids[:3]) + (f" and {len(ids) - 3} more ({len(ids)} ended)" if len(ids) > 3 else "")) if ids else "none"
+        ended_txt = ("item " + ", ".join(ids[:3]) + (f" and {len(ids) - 3} more" if len(ids) > 3 else "")) if ids else "none"
         items.append(
             {
                 "label": (r.sku or "") + (" · " + r.title if r.title else ""),
-                "text": f"{what}: the distributor can make {r.kits} ({'an alternative covers a part; ' if r.uses_alt else ''}{(str(r.live) + ' still live; ') if r.live else ''}ended: {ended_txt}, {r.stores})",
+                "text": f"{what}: {r.ended_n} ended listing{'s' if r.ended_n != 1 else ''}, the distributor can make {r.kits} ({'an alternative covers a part; ' if r.uses_alt else ''}{(str(r.live) + ' still live; ') if r.live else ''}ended: {ended_txt}, {r.stores})",
                 # Opens eBay Listings searching the product's SKU (all its listings show), the ended ones highlighted and listed first.
                 "href": f"/admin/ebay-listings?q={quote(r.sku, safe='')}&ended={quote(r.sku, safe='')}" if r.sku else (f"/admin/ebay-listings?q={r.first_item}&focus={r.first_item}" if r.first_item else "/admin/ebay-listings"),
             }
         )
-    n = int(rows[0].n_all)
+    n = int(rows[0].n_all)  # products
+    ln = int(rows[0].n_ended or 0)  # ended listings across all of those products: this is the count in the title
     return _alert(
         "ended_in_stock", "warning",
-        f"{n} product{'s' if n != 1 else ''} with an ended eBay listing not yet relisted that the distributor has in stock",
-        "These products have an ended eBay listing that has not been brought back (no active listing of the same product with the same title in that store), and the distributor shows enough of every part (or an approved alternative does). "
+        f"{ln} ended eBay listing{'s' if ln != 1 else ''} not yet relisted that the distributor has in stock ({n} product{'s' if n != 1 else ''})",
+        "The count is ended listings, listed under their products. These products have ended listings that have not been brought back (no active listing of the same product with the same title in that store), and the distributor shows enough of every part (or an approved alternative does). "
         "Worth relisting or reviving one. The count is the distributor's raw stock, before the safety margin.",
         "/admin/ebay-listings", items,
     )
