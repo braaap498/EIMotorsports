@@ -867,7 +867,7 @@ def replaced_listing_ids(db: Session, product_ids: Optional[list] = None) -> set
         params["ids"] = ids
     rows = db.execute(
         text(
-            f"select cl.id, cl.product_id, lower(cl.store) as st, ({_ACTIVE_LISTING}) as act, "
+            f"select cl.id, cl.product_id, lower(btrim(cl.store)) as st, ({_ACTIVE_LISTING}) as act, "
             # letters and digits only, so spacing, punctuation or an invisible character cannot make two same-looking titles differ
             f"nullif(regexp_replace(lower({_LISTING_TITLE_SQL}), '[^a-z0-9]+', '', 'g'), '') as t "
             "from channel_listings cl "
