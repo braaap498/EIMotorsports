@@ -158,6 +158,17 @@ def has_distributor(db: Session, product_id: int) -> bool:
         return False
 
 
+def automatic_ids(db: Session, ids) -> set[int]:
+    """Which of these products can come from Automatic Distributors: the part, or EVERY piece of a kit, is in their live catalog."""
+    ids = sorted({int(i) for i in ids if i is not None})
+    if not ids:
+        return set()
+    rows = db.execute(
+        text(f"select p.id from products p where p.id = any(cast(:ids as bigint[])) and {linked_sql('p')}"), {"ids": ids}
+    ).all()
+    return {r.id for r in rows}
+
+
 NO_DISTRIBUTOR_MSG = (
     "That product has no Automatic Distributors part linked (or one of its pieces is not matched to the distributor's catalog), "
     "so it cannot be drop shipped. Link its parts to the distributor catalog first."

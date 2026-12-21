@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, errMsg } from "../../../lib/adminApi";
 import { Notice, btnCls, btn2Cls, inputCls } from "../ui";
 
@@ -15,6 +15,7 @@ type Line = {
   available: number;
   short: boolean;
   matched: boolean;
+  automatic: boolean; // the part, or every piece of the kit, comes from Automatic Distributors
 };
 type Lookup = {
   order: string;
@@ -31,7 +32,7 @@ type Lookup = {
  * The buyer's address is fetched from eBay only when the PO is made, and is stored on that PO only.
  * Staff decide per order: leave this alone to ship from the shelf instead.
  */
-export default function EbayDropShip({ initialOrder = "" }: { initialOrder?: string }) {
+export default function EbayDropShip({ initialOrder = "", onlyIfAutomatic = false }: { initialOrder?: string; onlyIfAutomatic?: boolean }) {
   const [open, setOpen] = useState(false);
   const [order, setOrder] = useState(initialOrder);
   const [info, setInfo] = useState<Lookup | null>(null);
@@ -40,7 +41,20 @@ export default function EbayDropShip({ initialOrder = "" }: { initialOrder?: str
   const [err, setErr] = useState<string | null>(null);
   const [made, setMade] = useState<{ id: number; po_number: number } | null>(null);
 
-  const on = (l: Line) => l.product_id != null && (sel[l.product_id] ?? l.short);
+  const on = (l: Line) => l.product_id != null && l.automatic && (sel[l.product_id] ?? l.short);
+
+  // On an order's pick screen the link shows only once we know Automatic Distributors can supply something on it.
+  const [eligible, setEligible] = useState("");
+  useEffect(() => {
+    if (!onlyIfAutomatic || !initialOrder.trim()) return;
+    let live = true;
+    api<Lookup>(`/purchase-orders/ebay-order?order=${encodeURIComponent(initialOrder.trim())}`)
+      .then((r) => live && setEligible(r.lines.some((l) => l.automatic) ? initialOrder : ""))
+      .catch(() => live && setEligible(""));
+    return () => {
+      live = false;
+    };
+  }, [initialOrder, onlyIfAutomatic]);
 
   async function lookup() {
     setBusy(true);
@@ -80,6 +94,7 @@ export default function EbayDropShip({ initialOrder = "" }: { initialOrder?: str
   }
 
   if (!open) {
+    if (onlyIfAutomatic && (!eligible || eligible !== initialOrder)) return null;
     return (
       <button className="text-sm underline" onClick={() => setOpen(true)}>
         Drop ship this eBay order instead (order it from Automatic Distributors)
@@ -127,7 +142,7 @@ export default function EbayDropShip({ initialOrder = "" }: { initialOrder?: str
                 <label className="flex items-center gap-2">
                   <input
                     type="checkbox"
-                    disabled={!l.matched}
+                    disabled={!l.automatic}
                     checked={on(l)}
                     onChange={(e) => l.product_id != null && setSel((d) => ({ ...d, [l.product_id as number]: e.target.checked }))}
                   />
@@ -136,6 +151,7 @@ export default function EbayDropShip({ initialOrder = "" }: { initialOrder?: str
                     {(l.pieces_per_sale ?? 1) > 1 ? <span className="text-amber-700"> ({l.packs} sold × {l.pieces_per_sale} pieces each)</span> : null}
                     {l.matched ? <span className="text-gray-500"> · shelf count {l.on_hand}</span> : null}
                     {!l.matched && <span className="text-red-700"> · listing not linked to a product</span>}
+                    {l.matched && !l.automatic && <span className="text-gray-500"> · not from Automatic Distributors</span>}
                   </span>
                 </label>
               </li>

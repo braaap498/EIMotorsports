@@ -2124,6 +2124,9 @@ def get_order(order_number: str, db: Session = Depends(get_db)):
     ).all()
     _, shipped = _ordered_and_shipped(db, o.id)
     wh = warehouse_counts(db, [i.product_id for i in items])
+    from app.availability import automatic_ids
+
+    automatic = automatic_ids(db, [i.product_id for i in items])
     addr = o.shipping_address or {}
     return {
         "order_number": o.order_number,
@@ -2162,6 +2165,7 @@ def get_order(order_number: str, db: Session = Depends(get_db)):
                 "on_hand": i.quantity_on_hand or 0,
                 "thumb": _thumb(db, i.product_id) if i.product_id is not None else None,
                 "wh": wh.get(i.product_id) if i.product_id is not None else None,
+                "automatic": i.product_id in automatic,
             }
             for i in items
         ],

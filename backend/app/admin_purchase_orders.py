@@ -59,7 +59,7 @@ from app.auth import AuthUser, current_user, needs, require_route_access
 from app.database import get_db
 from app.kits import expand_rows
 from app.po_export import DEFAULT_SHIP_TO, build_pdf, build_xlsx, po_total
-from app.availability import line_pieces_sql, line_units_sql
+from app.availability import automatic_ids, line_pieces_sql, line_units_sql
 from app.stock import available_sql, set_aside_sql
 
 log = logging.getLogger(__name__)
@@ -838,6 +838,7 @@ def ebay_order_lookup(order: str = Query(..., min_length=3, max_length=40), db: 
         warnings.append("This eBay order is cancelled.")
     elif o.shipped_at_ebay:
         warnings.append("eBay shows this order as already shipped.")
+    automatic = automatic_ids(db, [l.product_id for l in lines])
     return {
         "order": o.ebay_order_id,
         "store": o.store,
@@ -852,6 +853,7 @@ def ebay_order_lookup(order: str = Query(..., min_length=3, max_length=40), db: 
                 "on_hand": l.on_hand, "available": max(0, int(l.on_hand or 0) - int(l.reserved or 0)),
                 "short": l.product_id is not None and int(l.on_hand or 0) < int(l.quantity or 0),
                 "matched": l.product_id is not None,
+                "automatic": l.product_id in automatic,
             }
             for l in lines
         ],
@@ -890,6 +892,8 @@ def po_from_ebay_order(body: EbayDropIn, db: Session = Depends(get_db), user: Au
     picked = [l for l in lines if l.product_id is not None and (not chosen or l.product_id in chosen)]
     if not picked:
         raise HTTPException(409, "None of the chosen lines are matched to a product. Link the listing to a product first.")
+    if len(automatic_ids(db, [l.product_id for l in picked])) < len({l.product_id for l in picked}):
+        raise HTTPException(409, "Not every chosen part comes from Automatic Distributors (for a kit, every piece must).")
     addr = _ebay_buyer_address(db, o.store, o.ebay_order_id)
     if addr["gsp"]:
         raise HTTPException(
