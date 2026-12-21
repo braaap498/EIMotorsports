@@ -164,7 +164,7 @@ export default function WarehouseStock({ warehouseId, name, isMain, canEdit, act
   return (
     <div className="space-y-4">
       <p className="text-sm text-gray-600">
-        {isAll && "Totals across every warehouse, read-only: pick a warehouse to change a count, bin or restock level. "}“On hand” is what is physically on the shelf: type the real number and press Enter (or click away) to save it. Every
+        {isAll && "Totals across every warehouse, read-only: pick a warehouse to change a count, bin or restock level. "}“On hand” is what is physically on the shelf: type the real number or use the arrows; it saves by itself after a moment. Every
         change is recorded in History with who made it. “Reserved” is promised to paid orders that haven’t been picked yet,
         taken from the main warehouse first, and “Available” is what is left to sell. Set a restock level on a part and it
         shows up under Low stock when available reaches or drops below it (and under Out of stock once none are left).
@@ -290,7 +290,7 @@ export default function WarehouseStock({ warehouseId, name, isMain, canEdit, act
   );
 }
 
-/** A box that saves when you press Enter or click away (never while you are still typing), so History gets one line per change. */
+/** A box that saves one second after you stop changing it, or at once on Enter or clicking away. */
 function EditCell({
   value,
   canEdit,
@@ -311,29 +311,43 @@ function EditCell({
   const [text, setText] = useState(value);
   const [note, setNote] = useState<Note>("");
   const dirty = useRef(false);
+  const saved = useRef(value.trim()); // the last figure the server has
+  const timer = useRef<ReturnType<typeof setTimeout>>();
+  const queue = useRef<Promise<unknown>>(Promise.resolve()); // saves go one at a time, in order
 
   // Follow the server's value, but never while you're mid-edit.
   useEffect(() => {
+    saved.current = value.trim();
     if (!dirty.current) setText(value);
   }, [value]);
 
-  async function commit() {
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  function commit(raw: string) {
+    clearTimeout(timer.current);
     if (!dirty.current) return;
     dirty.current = false;
-    const t = text.trim();
-    if (t === value.trim()) {
-      setText(value);
-      return;
-    }
-    setNote("saving");
-    const ok = await onSave(t);
-    if (ok) {
-      setNote("saved");
-      setTimeout(() => setNote((n) => (n === "saved" ? "" : n)), 1500);
-    } else {
-      setText(value);
-      setNote("");
-    }
+    const t = raw.trim();
+    queue.current = queue.current.then(async () => {
+      if (t === saved.current) return;
+      setNote("saving");
+      if (await onSave(t)) {
+        saved.current = t;
+        setNote("saved");
+        setTimeout(() => setNote((n) => (n === "saved" ? "" : n)), 1500);
+      } else {
+        if (!dirty.current) setText(saved.current);
+        setNote("");
+      }
+    });
+  }
+
+  // Save by itself one second after the last change. An empty box waits for Enter or clicking away.
+  function change(next: string) {
+    dirty.current = true;
+    setText(next);
+    clearTimeout(timer.current);
+    if (next.trim() !== "") timer.current = setTimeout(() => commit(next), 1000);
   }
 
   if (!canEdit) return <>{value || "—"}</>;
@@ -345,11 +359,8 @@ function EditCell({
         className={`${inputCls} ${widthCls} ${center ? "text-center" : ""}`}
         value={text}
         placeholder={placeholder}
-        onChange={(e) => {
-          dirty.current = true;
-          setText(e.target.value);
-        }}
-        onBlur={() => void commit()}
+        onChange={(e) => change(e.target.value)}
+        onBlur={(e) => commit(e.target.value)}
         onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
         // Scrolling the page over a focused number box would otherwise change the number.
         onWheel={(e) => (e.target as HTMLInputElement).blur()}
