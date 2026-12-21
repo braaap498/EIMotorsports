@@ -338,8 +338,7 @@ function EditCell({
 
   if (!canEdit) return <>{value || "—"}</>;
   return (
-    // The Saving…/Saved note floats just under the box, so it never pushes into (or over) the column to the right.
-    <div className="relative inline-block">
+    <div className="flex items-center gap-2">
       <input
         type={type}
         min={type === "number" ? 0 : undefined}
@@ -355,11 +354,7 @@ function EditCell({
         // Scrolling the page over a focused number box would otherwise change the number.
         onWheel={(e) => (e.target as HTMLInputElement).blur()}
       />
-      {note && (
-        <span className="pointer-events-none absolute left-1 top-full -mt-0.5 whitespace-nowrap text-[10px] leading-none text-gray-500">
-          {note === "saving" ? "Saving…" : "Saved"}
-        </span>
-      )}
+      <span className="w-14 shrink-0 text-xs text-gray-500">{note === "saving" ? "Saving…" : note === "saved" ? "Saved" : ""}</span>
     </div>
   );
 }
