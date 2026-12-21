@@ -75,6 +75,7 @@ from sqlalchemy.orm import Session
 
 from app import photo_store
 from app.auth import AuthUser, require_admin
+from app.availability import linked_sql
 from app.database import get_db
 
 log = logging.getLogger(__name__)
@@ -4230,6 +4231,8 @@ def _supplier_matches(db: Session, item: Optional[str], barcode: Optional[str], 
         found = [dict(r._mapping) for r in db.execute(text(f"select {cols} from supplier_items s where s.supplier = :s and s.active and s.upc_norm = :u order by s.sku limit 8"), {"s": SUPPLIER, "u": upc}).all()]
     if not found and mpn:
         found = [dict(r._mapping) for r in db.execute(text(f"select {cols} from supplier_items s where s.supplier = :s and s.active and s.mfr_number_norm = :m order by s.sku limit 8"), {"s": SUPPLIER, "m": mpn}).all()]
+    if not found and (item or "").strip():   # the PO's item is normally their own SKU
+        found = [dict(r._mapping) for r in db.execute(text(f"select {cols} from supplier_items s where s.supplier = :s and s.active and s.sku = :k limit 1"), {"s": SUPPLIER, "k": item.strip()}).all()]
     if not found and label:
         toks = label_tokens(label)[:6]
         if toks:
@@ -4261,10 +4264,12 @@ def api_po(po_id: int, db: Session = Depends(get_db)):
         raise HTTPException(409, f"PO {h.po_number} is {h.status}, so it cannot be ordered.")
     rows = db.execute(
         text(
-            "select l.id, l.item, l.description, l.quantity, l.rate, p.barcode, p.custom_label_sku from po_lines l "
+            "select l.id, l.item, l.description, l.quantity, l.rate, p.custom_label_sku, "
+            # a drop ship product not linked to their catalog is here because an alternative stands in: its barcode is not the part to order
+            f"case when :ds and not {linked_sql('p')} then null else p.barcode end as barcode from po_lines l "
             "left join products p on p.id = l.product_id where l.po_id = :i and l.received_at is null order by l.id"
         ),
-        {"i": po_id},
+        {"i": po_id, "ds": h.po_type == "drop_ship"},
     ).all()
     lines = []
     for r in rows:

@@ -16,7 +16,10 @@ type Line = {
   short: boolean;
   matched: boolean;
   automatic: boolean; // the part, or every piece of the kit, comes from Automatic Distributors
+  swaps?: Gap[] | null; // not automatic as it is, but it can be with these alternatives
 };
+type Option = { product_id: number; sku: string; title: string; indiana: number; nevada: number };
+type Gap = { kit_part_id: number; part_number: string | null; options: Option[] };
 type Lookup = {
   order: string;
   store: string;
@@ -32,7 +35,7 @@ type Lookup = {
  * The buyer's address is fetched from eBay only when the PO is made, and is stored on that PO only.
  * Staff decide per order: leave this alone to ship from the shelf instead.
  */
-export default function EbayDropShip({ initialOrder = "", onlyIfAutomatic = false }: { initialOrder?: string; onlyIfAutomatic?: boolean }) {
+export default function EbayDropShip({ initialOrder = "", picked }: { initialOrder?: string; picked?: Record<string, number> }) {
   const [open, setOpen] = useState(false);
   const [order, setOrder] = useState(initialOrder);
   const [info, setInfo] = useState<Lookup | null>(null);
@@ -40,21 +43,37 @@ export default function EbayDropShip({ initialOrder = "", onlyIfAutomatic = fals
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [made, setMade] = useState<{ id: number; po_number: number } | null>(null);
+  // alternatives chosen for drop shipping, by "product id:kit part id". Choosing one here does not pick anything off our shelf.
+  const [chosen, setChosen] = useState<Record<string, number>>({});
 
-  const on = (l: Line) => l.product_id != null && l.automatic && (sel[l.product_id] ?? l.short);
+  // one already chosen on the pick screen (picked) counts too, when Automatic has it
+  const choice = (l: Line, g: Gap) => {
+    const key = `${l.product_id}:${g.kit_part_id}`;
+    const id = chosen[key] ?? picked?.[key];
+    return g.options.find((o) => o.product_id === id);
+  };
+  const usable = (l: Line) => l.automatic || (!!l.swaps && l.swaps.every((g) => choice(l, g)));
+  const on = (l: Line) => l.product_id != null && usable(l) && (sel[l.product_id] ?? (l.short || !l.automatic));
 
-  // On an order's pick screen the link shows only once we know Automatic Distributors can supply something on it.
-  const [eligible, setEligible] = useState("");
+  // The link shows only once we know Automatic Distributors can supply something on the order.
+  const [found, setFound] = useState<{ order: string; lines: Line[] } | null>(null);
   useEffect(() => {
-    if (!onlyIfAutomatic || !initialOrder.trim()) return;
+    setChosen({});
+    setOpen(false);
+    setOrder(initialOrder);
+    setInfo(null);
+    if (!initialOrder.trim()) return;
     let live = true;
-    api<Lookup>(`/purchase-orders/ebay-order?order=${encodeURIComponent(initialOrder.trim())}`)
-      .then((r) => live && setEligible(r.lines.some((l) => l.automatic) ? initialOrder : ""))
-      .catch(() => live && setEligible(""));
+    const t = setTimeout(() => {
+      api<Lookup>(`/purchase-orders/ebay-order?order=${encodeURIComponent(initialOrder.trim())}`)
+        .then((r) => live && setFound({ order: initialOrder, lines: r.lines }))
+        .catch(() => live && setFound(null)); // not an eBay order: nothing to offer
+    }, 400);
     return () => {
       live = false;
+      clearTimeout(t);
     };
-  }, [initialOrder, onlyIfAutomatic]);
+  }, [initialOrder]);
 
   async function lookup() {
     setBusy(true);
@@ -74,6 +93,9 @@ export default function EbayDropShip({ initialOrder = "", onlyIfAutomatic = fals
   async function make() {
     if (!info) return;
     const ids = info.lines.filter(on).map((l) => l.product_id as number);
+    const swaps = info.lines
+      .filter(on)
+      .flatMap((l) => (l.automatic ? [] : (l.swaps ?? []).map((g) => ({ product_id: l.product_id as number, kit_part_id: g.kit_part_id, alt_product_id: choice(l, g)!.product_id }))));
     if (ids.length === 0) {
       setErr("Tick at least one part to drop ship.");
       return;
@@ -83,7 +105,7 @@ export default function EbayDropShip({ initialOrder = "", onlyIfAutomatic = fals
     try {
       const po = await api<{ id: number; po_number: number }>("/purchase-orders/from-ebay-order", {
         method: "POST",
-        body: { order: info.order, product_ids: ids },
+        body: { order: info.order, product_ids: ids, swaps },
       });
       setMade(po);
     } catch (e) {
@@ -94,11 +116,61 @@ export default function EbayDropShip({ initialOrder = "", onlyIfAutomatic = fals
   }
 
   if (!open) {
-    if (onlyIfAutomatic && (!eligible || eligible !== initialOrder)) return null;
+    if (!found || found.order !== initialOrder) return null;
+    const swappable = found.lines.filter((l) => !l.automatic && l.swaps);
+    const ready = found.lines.some(usable);
+    if (!ready && swappable.length === 0) return null;
     return (
-      <button className="text-sm underline" onClick={() => setOpen(true)}>
-        Drop ship this eBay order instead (order it from Automatic Distributors)
-      </button>
+      <div className="space-y-2">
+        {swappable.map((l, idx) => (
+          <div key={idx} className="space-y-2 rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm">
+            <div className="font-medium">
+              {usable(l)
+                ? `${l.sku} can be drop shipped with the alternative chosen below.`
+                : `You can drop ship ${l.sku} instead if you use an alternative from Automatic Distributors:`}
+            </div>
+            {l.swaps!.map((g) => {
+              const picked1 = choice(l, g);
+              return (
+                <ul key={g.kit_part_id} className="space-y-1">
+                  {(picked1 ? [picked1] : g.options).map((o) => (
+                    <li key={o.product_id} className="flex flex-wrap items-center gap-2">
+                      <span>
+                        {g.kit_part_id ? `For ${g.part_number}: ` : ""}
+                        <b>{o.sku}</b> {o.title}
+                        <span className="text-gray-600"> · Indiana {o.indiana} · Nevada {o.nevada}</span>
+                      </span>
+                      {!picked1 ? (
+                        <button type="button" className={btn2Cls} onClick={() => setChosen((c) => ({ ...c, [`${l.product_id}:${g.kit_part_id}`]: o.product_id }))}>
+                          Use for drop ship
+                        </button>
+                      ) : chosen[`${l.product_id}:${g.kit_part_id}`] != null ? (
+                        <button
+                          type="button"
+                          className="text-xs underline"
+                          onClick={() =>
+                            setChosen((c) => {
+                              const { [`${l.product_id}:${g.kit_part_id}`]: _gone, ...rest } = c;
+                              return rest;
+                            })
+                          }
+                        >
+                          Change
+                        </button>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              );
+            })}
+          </div>
+        ))}
+        {ready && (
+          <button className="text-sm underline" onClick={() => setOpen(true)}>
+            Drop ship this eBay order instead (order it from Automatic Distributors)
+          </button>
+        )}
+      </div>
     );
   }
 
@@ -142,7 +214,7 @@ export default function EbayDropShip({ initialOrder = "", onlyIfAutomatic = fals
                 <label className="flex items-center gap-2">
                   <input
                     type="checkbox"
-                    disabled={!l.automatic}
+                    disabled={!usable(l)}
                     checked={on(l)}
                     onChange={(e) => l.product_id != null && setSel((d) => ({ ...d, [l.product_id as number]: e.target.checked }))}
                   />
@@ -151,7 +223,8 @@ export default function EbayDropShip({ initialOrder = "", onlyIfAutomatic = fals
                     {(l.pieces_per_sale ?? 1) > 1 ? <span className="text-amber-700"> ({l.packs} sold × {l.pieces_per_sale} pieces each)</span> : null}
                     {l.matched ? <span className="text-gray-500"> · shelf count {l.on_hand}</span> : null}
                     {!l.matched && <span className="text-red-700"> · listing not linked to a product</span>}
-                    {l.matched && !l.automatic && <span className="text-gray-500"> · not from Automatic Distributors</span>}
+                    {l.matched && !usable(l) && <span className="text-gray-500"> · not from Automatic Distributors</span>}
+                    {!l.automatic && usable(l) && <span className="text-blue-800"> · with alternative {l.swaps!.map((g) => choice(l, g)!.sku).join(", ")}</span>}
                   </span>
                 </label>
               </li>

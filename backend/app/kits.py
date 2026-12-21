@@ -1461,11 +1461,13 @@ def sync(product_id: int, db: Session = Depends(get_db), user: AuthUser = Depend
 # --------------------------------------------------------------------------
 # purchase orders: a kit becomes one line per piece
 # --------------------------------------------------------------------------
-def expand_rows(db: Session, rows: list[dict], distributor_id: int) -> tuple[list[dict], list[str]]:
+def expand_rows(db: Session, rows: list[dict], distributor_id: int, swaps: Optional[dict] = None) -> tuple[list[dict], list[str]]:
     """rows: the PO lines about to be written (product_id, item, description, quantity, rate).
     A product with kit pieces for THIS vendor is replaced by one line per piece (pieces x kits ordered), at the
     catalog's current dealer cost when it has one. Pieces bought from another vendor are left off and reported,
-    so they can go on that vendor's PO. A kit with no pieces for this vendor stays a normal line."""
+    so they can go on that vendor's PO. A kit with no pieces for this vendor stays a normal line.
+    swaps = {product_id: {kit_part_id (0 = the whole single part): alternative product_id}}: order the alternative instead. The line
+    keeps the ordered product's id, so the order's own lines still follow this PO. The caller checks the pairs are approved."""
     out: list[dict] = []
     notes: list[str] = []
     for r in rows:
@@ -1480,11 +1482,22 @@ def expand_rows(db: Session, rows: list[dict], distributor_id: int) -> tuple[lis
             ),
             {"p": r["product_id"]},
         ).all()
+        sw = (swaps or {}).get(r["product_id"]) or {}
+        if 0 in sw:  # a single part, filled from its alternative
+            pieces = r["quantity"] * max(int(parts[0].quantity or 1) if parts else 1, 1)
+            out.append(_alt_row(db, r, sw[0], pieces))
+            continue
         mine = [p for p in parts if p.distributor_id == distributor_id]
-        if not mine:
+        if not mine and not sw:
             out.append(r)
             continue
-        for p in mine:
+        for p in parts:
+            if p.id in sw:
+                row = _alt_row(db, r, sw[p.id], r["quantity"] * p.quantity)
+                out.append({**row, "kit_product_id": r["product_id"], "kit_qty": r["quantity"], "per_kit": p.quantity})
+                continue
+            if p.distributor_id != distributor_id:
+                continue
             cost = p.live_cost if p.live_cost is not None else p.unit_cost
             out.append(
                 {
@@ -1499,9 +1512,29 @@ def expand_rows(db: Session, rows: list[dict], distributor_id: int) -> tuple[lis
                 }
             )
         for p in parts:
-            if p.distributor_id != distributor_id:
+            if p.distributor_id != distributor_id and p.id not in sw:
                 notes.append(f"{r['description'][:60]}: piece {p.part_number} (x{p.quantity * r['quantity']}) is bought from {p.vendor or 'another vendor'}, so it is not on this PO.")
     return out, notes
+
+
+def _alt_row(db: Session, r: dict, alt_product_id: int, pieces: int) -> dict:
+    """The PO line for an alternative standing in for `pieces` pieces (whole packs of the alternative, rounded up)."""
+    a = db.execute(
+        text(
+            "select k.part_number, coalesce(k.description, si.name) as description, k.quantity, "
+            "coalesce(si.effective_cost, si.dealer_cost, k.unit_cost) as cost "
+            "from product_kit_parts k join supplier_items si on si.id = k.supplier_item_id where k.product_id = :p"
+        ),
+        {"p": alt_product_id},
+    ).first()
+    pack = max(int(a.quantity or 1), 1)
+    return {
+        "product_id": r["product_id"],
+        "item": a.part_number,
+        "description": (a.description or r["description"] or "")[:250],
+        "quantity": -(-pieces // pack) * pack,
+        "rate": float(a.cost) if a.cost is not None else 0.0,
+    }
 
 
 # --------------------------------------------------------------------------

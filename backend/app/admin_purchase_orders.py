@@ -55,6 +55,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.alternatives import alternatives_of, stock_products_for_kit_part
 from app.auth import AuthUser, current_user, needs, require_route_access
 from app.database import get_db
 from app.kits import expand_rows
@@ -472,7 +473,7 @@ def create_po(body: PoIn, db: Session = Depends(get_db), user: AuthUser = Depend
     return _create_po(body, db, user)
 
 
-def _create_po(body: PoIn, db: Session, user: AuthUser) -> dict:
+def _create_po(body: PoIn, db: Session, user: AuthUser, swaps: Optional[dict] = None) -> dict:
     dist = db.execute(
         text("select id, name, address from po_distributors where id = :id"), {"id": body.distributor_id}
     ).first()
@@ -512,7 +513,7 @@ def _create_po(body: PoIn, db: Session, user: AuthUser) -> dict:
                     "rate": rate,
                 }
             )
-        rows, kit_notes = expand_rows(db, rows, dist.id)  # a kit becomes one line per piece
+        rows, kit_notes = expand_rows(db, rows, dist.id, swaps)  # a kit becomes one line per piece
         total = po_total(rows)
         cols = _po_cols(db)
         has_type = "po_type" in cols
@@ -746,9 +747,58 @@ def po_from_web_order(body: FromWebOrderIn, db: Session = Depends(get_db), user:
 # The eBay import never stores buyer names or street addresses (only state and ZIP). So the full ship-to is fetched
 # from eBay on demand, for ONE order, when staff press the button, and is written onto the PO only.
 # --------------------------------------------------------------------------
+class DropSwap(BaseModel):
+    product_id: int       # the product on the order
+    kit_part_id: int = 0  # which piece of the kit; 0 = a single part
+    alt_product_id: int
+
+
 class EbayDropIn(BaseModel):
     order: str = Field(..., min_length=3, max_length=40)           # the eBay order number
     product_ids: Optional[list[int]] = Field(None, max_length=200)  # the parts staff chose; empty = every matched line
+    swaps: list[DropSwap] = Field(default_factory=list, max_length=200)  # alternatives to order in place of parts Automatic doesn't have
+
+
+def _swap_options(db: Session, product_id: int) -> Optional[list[dict]]:
+    """For a product Automatic Distributors cannot supply as it is: each piece they lack, with the approved alternatives they do have.
+    None when some piece has no such alternative (so alternatives can't make it drop shippable)."""
+    lines = db.execute(
+        text(
+            "select k.id, k.part_number, si.id is not null as ok from product_kit_parts k "
+            "left join supplier_items si on si.id = k.supplier_item_id and si.supplier = 'autodist' and si.active "
+            "where k.product_id = :p order by k.sort_order, k.id"
+        ),
+        {"p": product_id},
+    ).all()
+    if len(lines) >= 2:
+        gaps = [(l.id, l.part_number, stock_products_for_kit_part(db, l.id)) for l in lines if not l.ok]
+    else:
+        gaps = [(0, lines[0].part_number if lines else None, [product_id])]
+    out = []
+    for kit_part_id, part_number, originals in gaps:
+        alts = {
+            a.product_id: a
+            for o in originals
+            for a in alternatives_of(db, o)
+            if abs(float(a.qty_ratio) - 1.0) <= 1e-9
+        }
+        options = []
+        for pid in sorted(automatic_ids(db, alts)):
+            stock = db.execute(
+                text(
+                    "select count(*) as n, min(si.qty_indiana) as ind, min(si.qty_nevada) as nev from product_kit_parts k "
+                    "join supplier_items si on si.id = k.supplier_item_id where k.product_id = :p"
+                ),
+                {"p": pid},
+            ).first()
+            if stock.n != 1:
+                continue  # an alternative is always a single part
+            options.append({"product_id": pid, "sku": alts[pid].sku, "title": alts[pid].title,
+                            "indiana": int(stock.ind or 0), "nevada": int(stock.nev or 0)})
+        if not options:
+            return None
+        out.append({"kit_part_id": kit_part_id, "part_number": part_number, "options": options})
+    return out or None
 
 
 def _ebay_text(el, path: str) -> str:
@@ -854,6 +904,8 @@ def ebay_order_lookup(order: str = Query(..., min_length=3, max_length=40), db: 
                 "short": l.product_id is not None and int(l.on_hand or 0) < int(l.quantity or 0),
                 "matched": l.product_id is not None,
                 "automatic": l.product_id in automatic,
+                # not from Automatic as it is, but it can be with these approved alternatives
+                "swaps": _swap_options(db, l.product_id) if l.product_id is not None and l.product_id not in automatic else None,
             }
             for l in lines
         ],
@@ -892,8 +944,18 @@ def po_from_ebay_order(body: EbayDropIn, db: Session = Depends(get_db), user: Au
     picked = [l for l in lines if l.product_id is not None and (not chosen or l.product_id in chosen)]
     if not picked:
         raise HTTPException(409, "None of the chosen lines are matched to a product. Link the listing to a product first.")
-    if len(automatic_ids(db, [l.product_id for l in picked])) < len({l.product_id for l in picked}):
-        raise HTTPException(409, "Not every chosen part comes from Automatic Distributors (for a kit, every piece must).")
+    automatic = automatic_ids(db, [l.product_id for l in picked])
+    chosen_alts = {(s.product_id, s.kit_part_id): s.alt_product_id for s in body.swaps}
+    swaps: dict[int, dict[int, int]] = {}
+    for pid in {l.product_id for l in picked} - automatic:
+        gaps = _swap_options(db, pid) or []
+        for g in gaps:
+            alt = chosen_alts.get((pid, g["kit_part_id"]))
+            if alt in {o["product_id"] for o in g["options"]}:
+                swaps.setdefault(pid, {})[g["kit_part_id"]] = alt
+        if not gaps or len(swaps.get(pid, {})) < len(gaps):
+            raise HTTPException(409, "Not every chosen part comes from Automatic Distributors (for a kit, every piece must, "
+                                     "or have an approved Automatic Distributors alternative chosen).")
     addr = _ebay_buyer_address(db, o.store, o.ebay_order_id)
     if addr["gsp"]:
         raise HTTPException(
@@ -907,7 +969,7 @@ def po_from_ebay_order(body: EbayDropIn, db: Session = Depends(get_db), user: Au
     for l in picked:
         merged[l.product_id] = merged.get(l.product_id, 0) + int(l.quantity or 1)
     svc = (addr.get("service") or "").strip()
-    po = create_po(
+    po = _create_po(
         PoIn(
             distributor_id=dists[0].id,
             ship_to=_po_ship_to(addr),
@@ -919,6 +981,7 @@ def po_from_ebay_order(body: EbayDropIn, db: Session = Depends(get_db), user: Au
         ),
         db=db,
         user=user,
+        swaps=swaps,
     )
     po["ship_service"] = svc or None
     po["buyer_name"] = (addr.get("full_name") or "").strip() or None

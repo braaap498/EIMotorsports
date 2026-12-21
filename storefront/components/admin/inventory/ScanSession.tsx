@@ -508,7 +508,15 @@ export default function ScanSession({
         </div>
       </div>
 
-      {!receive && can("inventory.purchase") && <EbayDropShip initialOrder={reference} />}
+      {!receive && can("inventory.purchase") && <EbayDropShip
+        initialOrder={reference}
+        picked={Object.fromEntries([
+          ...Object.entries(altUse).map(([pid, u]) => [`${pid}:0`, u.alt.product_id] as const),
+          ...Object.entries(kitProg).flatMap(([kit, prog]) =>
+            Object.entries(prog).flatMap(([part, s]) => (s.alt && s.altGot > 0 ? [[`${kit}:${part}`, s.alt.product_id] as const] : [])),
+          ),
+        ])}
+      />}
 
       {strict && !receive && (
         <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
