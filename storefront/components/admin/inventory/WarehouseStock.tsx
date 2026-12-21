@@ -352,7 +352,7 @@ function EditCell({
 
   if (!canEdit) return <>{value || "—"}</>;
   return (
-    <div className="flex items-center gap-2">
+    <div className="relative inline-block">
       <input
         type={type}
         min={type === "number" ? 0 : undefined}
@@ -365,7 +365,11 @@ function EditCell({
         // Scrolling the page over a focused number box would otherwise change the number.
         onWheel={(e) => (e.target as HTMLInputElement).blur()}
       />
-      <span className="w-14 shrink-0 text-xs text-gray-500">{note === "saving" ? "Saving…" : note === "saved" ? "Saved" : ""}</span>
+      {note && (
+        <span className="pointer-events-none absolute left-1 top-full -mt-0.5 whitespace-nowrap text-[10px] leading-none text-gray-500">
+          {note === "saving" ? "Saving…" : "Saved"}
+        </span>
+      )}
     </div>
   );
 }
