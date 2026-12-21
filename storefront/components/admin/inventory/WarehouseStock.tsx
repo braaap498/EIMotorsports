@@ -496,13 +496,20 @@ function StockRow({
       <td className="whitespace-nowrap px-2 py-2 font-semibold">{row.bin_location || "—"}</td>
       <td className="whitespace-nowrap px-2 py-2">
         {row.is_kit ? (
-          // A kit's count is worked out, never typed.
-          <span
-            title="Kits that can be built from the single parts on hand (and their approved alternatives). Change the parts' counts to change this."
-            className={canEdit ? `${inputCls} inline-block w-16 min-w-[4rem] cursor-not-allowed bg-gray-100 text-gray-400` : "text-gray-400"}
-          >
-            {row.quantity}
-          </span>
+          // A kit's count is worked out from its parts, never typed: the same box as the others, greyed out.
+          canEdit ? (
+            <input
+              type="number"
+              disabled
+              value={row.quantity}
+              readOnly
+              aria-label="Kits that can be built from the parts on hand"
+              title="Kits that can be built from the single parts on hand (and their approved alternatives). Change the parts' counts to change this."
+              className={`${inputCls} w-16 min-w-[4rem] shrink-0`}
+            />
+          ) : (
+            <span className="text-gray-400">{row.quantity}</span>
+          )
         ) : (
           <EditCell value={String(row.quantity)} canEdit={canEdit} onSave={saveCount} type="number" widthCls="w-16 min-w-[4rem] shrink-0" />
         )}
