@@ -250,7 +250,7 @@ def by_kit(kit_id: int, db: Session = Depends(get_db)):
         r.id: r
         for r in db.execute(
             text(
-                "select k.id, nullif(btrim(coalesce(k.mfr_number, si.mfr_number, mi.mfr_number, '')), '') as mfr "
+                "select k.id, nullif(btrim(coalesce(k.mfr_number, si.mfr_number, mi.mfr_number, '')), '') as mfr, coalesce(k.label_use_mfr, false) as use_mfr "
                 "from product_kit_parts k left join supplier_items si on si.id = k.supplier_item_id "
                 "left join manual_catalog_items mi on mi.id = k.manual_item_id where k.product_id = :k"
             ),
@@ -262,10 +262,10 @@ def by_kit(kit_id: int, db: Session = Depends(get_db)):
     for ln in lines:
         mfr = nums[ln.id].mfr if ln.id in nums else None
         lead = ln.part_number
-        if mfr and norm(mfr) in in_label:
+        # The manufacturer number leads only when the piece's Manufacturer # box is ticked, or the label doesn't have the distributor SKU.
+        # (The two can be the same digits with different dashes, so both "match" the label: the box decides.)
+        if mfr and (nums[ln.id].use_mfr or norm(ln.part_number) not in in_label):
             lead = mfr
-        elif norm(ln.part_number) not in in_label and mfr:
-            lead = mfr  # neither is in the label: the manufacturer number is what a person reads on the part
         stock = stock_products_for_kit_part(db, ln.id)
         info = db.execute(
             text(f"select id, sku_display as sku, title, bin_location, {available_sql('p')} as available from products p where p.id = any(cast(:i as bigint[])) order by sku_display"),
