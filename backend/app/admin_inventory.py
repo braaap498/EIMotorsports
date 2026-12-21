@@ -158,6 +158,7 @@ def _prod(db: Session, row) -> dict:
         "bin_location": row.bin_location,
         "custom_label": row.custom_label_sku,
         "thumb": _thumb(db, row.id),
+        "is_kit": bool(db.execute(text("select count(*) >= 2 from product_kit_parts where product_id = :i"), {"i": row.id}).scalar()),
     }
 
 

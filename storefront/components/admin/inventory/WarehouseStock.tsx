@@ -20,6 +20,7 @@ type Row = {
   bin_location: string | null;
   reorder_point: number | null; // restock level for this warehouse
   is_active: boolean;
+  is_kit: boolean; // made of 2+ parts: On hand is how many can be built from them (read-only), no restock level
   reserved: number; // this warehouse's share of what is promised to paid orders and open checkouts
   available: number; // on hand here minus reserved here
   product_available: number; // what customers can buy across every warehouse
@@ -167,7 +168,9 @@ export default function WarehouseStock({ warehouseId, name, isMain, canEdit, act
         change is recorded in History with who made it. “Reserved” is promised to paid orders that haven’t been picked yet,
         taken from the main warehouse first, and “Available” is what is left to sell. Set a restock level on a part and it
         shows up under Low stock when available reaches or drops below it (and under Out of stock once none are left).
-        “Backordered” can be ticked once the part is on a purchase order.
+        “Backordered” can be ticked once the part is on a purchase order. A kit (greyed) has no count to type: its On hand is how
+        many kits can be built from its single parts and their approved alternatives, so change the parts’ counts instead. Its
+        Reserved and Available are for the kit’s own orders, and it has no restock level (its parts have their own).
       </p>
 
       <div className="flex flex-wrap items-center gap-3">
@@ -231,7 +234,7 @@ export default function WarehouseStock({ warehouseId, name, isMain, canEdit, act
               </button>
             </div>
           ) : (
-            <ProductPicker browse onPick={setPicked} />
+            <ProductPicker browse noKits onPick={setPicked} />
           )}
         </div>
       )}
@@ -335,7 +338,8 @@ function EditCell({
 
   if (!canEdit) return <>{value || "—"}</>;
   return (
-    <div className="flex items-center gap-2">
+    // The Saving…/Saved note floats just under the box, so it never pushes into (or over) the column to the right.
+    <div className="relative inline-block">
       <input
         type={type}
         min={type === "number" ? 0 : undefined}
@@ -351,7 +355,11 @@ function EditCell({
         // Scrolling the page over a focused number box would otherwise change the number.
         onWheel={(e) => (e.target as HTMLInputElement).blur()}
       />
-      <span className="w-14 shrink-0 text-xs text-gray-500">{note === "saving" ? "Saving…" : note === "saved" ? "Saved" : ""}</span>
+      {note && (
+        <span className="pointer-events-none absolute left-1 top-full -mt-0.5 whitespace-nowrap text-[10px] leading-none text-gray-500">
+          {note === "saving" ? "Saving…" : "Saved"}
+        </span>
+      )}
     </div>
   );
 }
@@ -480,18 +488,33 @@ function StockRow({
             <Link href={`/admin/products/${row.id}`} className="font-medium hover:underline">
               {row.title}
             </Link>
+            {row.is_kit && <div className="text-xs font-semibold text-gray-500">Kit</div>}
             {!row.is_active && <div className="text-gray-500">inactive</div>}
           </div>
         </div>
       </td>
       <td className="whitespace-nowrap px-2 py-2 font-semibold">{row.bin_location || "—"}</td>
       <td className="whitespace-nowrap px-2 py-2">
-        <EditCell value={String(row.quantity)} canEdit={canEdit} onSave={saveCount} type="number" widthCls="w-16 min-w-[4rem] shrink-0" />
+        {row.is_kit ? (
+          // A kit's count is worked out, never typed.
+          <span
+            title="Kits that can be built from the single parts on hand (and their approved alternatives). Change the parts' counts to change this."
+            className={canEdit ? `${inputCls} inline-block w-16 min-w-[4rem] cursor-not-allowed bg-gray-100 text-gray-400` : "text-gray-400"}
+          >
+            {row.quantity}
+          </span>
+        ) : (
+          <EditCell value={String(row.quantity)} canEdit={canEdit} onSave={saveCount} type="number" widthCls="w-16 min-w-[4rem] shrink-0" />
+        )}
       </td>
       <td className="whitespace-nowrap px-2 py-2 text-gray-700">{row.reserved}</td>
       <td className="whitespace-nowrap px-2 py-2 font-semibold">{row.available}</td>
       <td className="whitespace-nowrap px-2 py-2">
-        <EditCell value={row.reorder_point ? String(row.reorder_point) : ""} canEdit={canEdit} onSave={saveLevel} type="number" placeholder="none" widthCls="w-16 min-w-[4rem] shrink-0" />
+        {row.is_kit ? (
+          <span className="text-gray-400" title="A kit has no restock level: its parts are restocked at their own levels.">—</span>
+        ) : (
+          <EditCell value={row.reorder_point ? String(row.reorder_point) : ""} canEdit={canEdit} onSave={saveLevel} type="number" placeholder="none" widthCls="w-16 min-w-[4rem] shrink-0" />
+        )}
       </td>
       {showShort && <td className="whitespace-nowrap px-2 py-2 font-semibold">{Math.max(0, (row.reorder_point ?? 0) - row.available)}</td>}
       <td className="whitespace-nowrap px-2 py-2">

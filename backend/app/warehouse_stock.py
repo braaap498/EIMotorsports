@@ -3,7 +3,7 @@
   POST /inventory/warehouses                       add a warehouse (name, address, manager, phone, email, notes)
   PUT  /inventory/warehouses/{id}/details          change a warehouse's name and details
   GET  /inventory/warehouses/all/stock             every part with its total across warehouses (read-only)
-  GET  /inventory/warehouses/{id}/stock            the parts a warehouse holds, with view (all/low/out), status and search
+  GET  /inventory/warehouses/{id}/stock            the parts a warehouse holds (a kit shows read-only in the main warehouse: how many can be built from its pieces), with view (all/low/out), status and search
   PUT  /inventory/warehouses/{id}/stock/{product}  set how many of a part a warehouse holds (adds the part if new; 0 keeps it)
   PUT  /inventory/warehouses/{id}/stock/{product}/restock-level  set the restock level of a part in this warehouse
   DELETE /inventory/warehouses/{id}/stock/{product}              take a part out of a (non-main) warehouse
@@ -44,8 +44,8 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.admin_inventory import ANY_INVENTORY, WAREHOUSE_NAME_MAX, _CONTROL, MAX_QTY, _OVERSOLD_SQL, _ensure_warehouses
-from app.stock import available_sql, set_aside_sql
+from app.admin_inventory import ANY_INVENTORY, WAREHOUSE_NAME_MAX, _CONTROL, MAX_QTY, _ensure_warehouses
+from app.stock import _is_kit_sql, available_sql, kit_shelf_sql, reserved_paid_sql, set_aside_sql, shelf_sql
 from app.ebay_sales import queue_stock_push
 from app.auth import AuthUser, current_user, needs, require_route_access
 from app.database import _session_factory, get_db
@@ -318,26 +318,32 @@ def _stock_cte(kind: str, status: str, words: int) -> str:
         )
     extra = (" and " + " and ".join(conds)) if conds else ""
     main_qty = "greatest(0, coalesce(p.quantity_on_hand, 0) - coalesce(o.s, 0))"
+    # A KIT has no shelf count of its own: its On hand is how many kits the single parts (and their approved alternatives) can make,
+    # shown read-only in the main warehouse and in All. Its reserved/available are the kit's own orders, not its pieces', and it has no
+    # restock level (the pieces carry their own). Other warehouses hold single parts only.
+    kit = _is_kit_sql("p")
+    rp = f"(case when {kit} then null else p.reorder_point end)"
     if kind == "all":
         base = (
-            f"select p.id, p.sku_display as sku, p.title, coalesce(p.is_active, true) as is_active, coalesce(p.quantity_on_hand, 0) as qty, "
-            f"       p.bin_location as bin_location, p.custom_label_sku as custom_label, p.reorder_point as reorder_point, {set_aside_sql('p')} as set_aside, 0 as before_qty "
+            f"select p.id, p.sku_display as sku, p.title, coalesce(p.is_active, true) as is_active, {shelf_sql('p')} as qty, {kit} as is_kit, "
+            f"       p.bin_location as bin_location, p.custom_label_sku as custom_label, {rp} as reorder_point, {set_aside_sql('p')} as set_aside, 0 as before_qty "
             f"from products p where true{extra}"
         )
     elif is_main:
         base = (
-            f"select p.id, p.sku_display as sku, p.title, coalesce(p.is_active, true) as is_active, {main_qty} as qty, "
-            f"       p.bin_location as bin_location, p.custom_label_sku as custom_label, p.reorder_point as reorder_point, {set_aside_sql('p')} as set_aside, 0 as before_qty "
+            f"select p.id, p.sku_display as sku, p.title, coalesce(p.is_active, true) as is_active, "
+            f"       (case when {kit} then {kit_shelf_sql('p')} else {main_qty} end) as qty, {kit} as is_kit, "
+            f"       p.bin_location as bin_location, p.custom_label_sku as custom_label, {rp} as reorder_point, {set_aside_sql('p')} as set_aside, 0 as before_qty "
             f"from products p left join {_OTHERS} o on o.product_id = p.id "
-            f"where ({main_qty} > 0 or not exists (select 1 from warehouse_stock x where x.product_id = p.id)){extra}"
+            f"where ({kit} or {main_qty} > 0 or not exists (select 1 from warehouse_stock x where x.product_id = p.id)){extra}"
         )
     else:
         base = (
-            f"select p.id, p.sku_display as sku, p.title, coalesce(p.is_active, true) as is_active, s.quantity as qty, "
+            f"select p.id, p.sku_display as sku, p.title, coalesce(p.is_active, true) as is_active, s.quantity as qty, false as is_kit, "
             f"       p.bin_location as bin_location, p.custom_label_sku as custom_label, s.reorder_point as reorder_point, {set_aside_sql('p')} as set_aside, "
             f"       {main_qty} + coalesce((select sum(x.quantity) from warehouse_stock x where x.product_id = p.id and x.warehouse_id < :w), 0) as before_qty "
             f"from warehouse_stock s join products p on p.id = s.product_id left join {_OTHERS} o on o.product_id = p.id "
-            f"where s.warehouse_id = :w{extra}"
+            f"where s.warehouse_id = :w and not ({kit}){extra}"
         )
     return (
         f"with base as ({base}), "
@@ -460,11 +466,11 @@ def _stock_response(
     rows = db.execute(
         text(
             cte
-            + "select wr.id, wr.sku, wr.title, wr.is_active, wr.qty as quantity, wr.custom_label, wr.bin_location, wr.reorder_point, wr.reserved, wr.available, "
+            + "select wr.id, wr.sku, wr.title, wr.is_active, wr.qty as quantity, wr.custom_label, wr.bin_location, wr.reorder_point, wr.reserved, wr.available, wr.is_kit, "
             "       coalesce(p.on_order, false) as on_order, p.expected_date, "
             "       exists (select 1 from po_lines l join po_headers ph on ph.id = l.po_id "
             "         where l.product_id = p.id and l.received_at is null and ph.status <> 'cancelled') as has_open_po, "
-            f"       {_OVERSOLD_SQL} as oversold, {available_sql('p')} as product_available "
+            f"       ({reserved_paid_sql('p')} > {shelf_sql('p')}) as oversold, {available_sql('p')} as product_available "
             f"from wr join products p on p.id = wr.id where {cond} order by {order} limit :limit offset :offset"
         ),
         params,
@@ -546,6 +552,9 @@ def set_warehouse_stock(
         if not prod:
             db.rollback()
             raise HTTPException(404, "No such product.")
+        if db.execute(text(f"select {_is_kit_sql('p')} from products p where p.id = :p"), {"p": product_id}).scalar():
+            db.rollback()
+            raise HTTPException(400, "That is a kit. Its On hand is worked out from its pieces (and their approved alternatives), so it can't be typed in. Change the counts of the single parts instead.")
         others = int(db.execute(text("select coalesce(sum(quantity), 0) from warehouse_stock where product_id = :p"), {"p": product_id}).scalar() or 0)
         existed = True
         if w.is_default:
@@ -666,6 +675,8 @@ def set_part_restock_level(
     _ensure_warehouses(db)
     w = _warehouse(db, warehouse_id)
     value = body.reorder_point or None
+    if db.execute(text(f"select {_is_kit_sql('p')} from products p where p.id = :p"), {"p": product_id}).scalar():
+        raise HTTPException(400, "A kit has no restock level of its own: its pieces are restocked at their own levels.")
     cur = _lock_part(db, w, product_id)
     if not cur:
         db.rollback()

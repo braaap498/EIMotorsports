@@ -64,6 +64,12 @@ export default function ScanAdjust({ warehouseId, name, onChanged, active = true
         setUnknown(code);
         return;
       }
+      if (r.product.is_kit) {
+        beep(false);
+        setFlash({ kind: "error", text: `${r.product.sku} is a kit: its on hand is worked out from its single parts, so it can't be set here. Scan one of the single parts instead.` });
+        focusScan();
+        return;
+      }
       await open(r.product);
     } catch (e) {
       beep(false);

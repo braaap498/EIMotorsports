@@ -11,6 +11,7 @@ export type Prod = {
   bin_location: string | null;
   custom_label?: string | null;
   thumb?: string | null;
+  is_kit?: boolean; // made of 2+ parts: has no count of its own
 };
 export type BarcodeRef = { id: number; code: string; kind: string };
 export type Lookup = {
