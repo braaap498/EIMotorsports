@@ -8,7 +8,7 @@ import ScanBox from "./ScanBox";
 import UnknownCode from "./UnknownCode";
 import EbayDropShip from "./EbayDropShip";
 import { beep, lookupCode, newId, useLines, type Prod } from "./shared";
-import ManualPick from "./ManualPick";
+import ManualPick, { likelyParts } from "./ManualPick";
 import { ProductThumb } from "../EbayOrderActions";
 import { SingleAltBody, SingleAltNote, altLineFields, loadSingleAlts, scanIntoSingleAlt, type SingleAltProg, type SingleAlts } from "./SingleAlt";
 import KitPieceList, { kitDone, kitHasManual, kitSubs, loadKitParts, pieceNeed, scanIntoKit, type KitParts, type KitProg } from "./KitPieces";
@@ -608,6 +608,13 @@ export default function ScanSession({
           <ManualPick
             key={initialReference || "no-order"} /* a new order starts with the search closed again */
             qty={perScan}
+            {...likelyParts(
+              kitItems.map((i) => ({ kitId: i.product_id, units: i.units })),
+              kitParts,
+              kitProg,
+              shipItems.filter((i) => !isKitItem(i) && !itemDone(i)).map((i) => i.product_id),
+              singleAlts,
+            )}
             onConfirm={(p, n) => {
               place({ id: p.id, sku: p.sku, title: p.title, quantity_on_hand: p.quantity_on_hand, bin_location: p.bin_location, thumb: p.thumb }, null, true, n);
               focus();

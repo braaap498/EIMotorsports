@@ -6,7 +6,7 @@ import { useAccess } from "../AdminAccess";
 import { Badge, Notice, btnCls, btn2Cls, dangerCls, inputCls } from "../ui";
 import ScanBox from "./ScanBox";
 import { beep, lookupCode, newId, type Prod } from "./shared";
-import ManualPick from "./ManualPick";
+import ManualPick, { likelyParts } from "./ManualPick";
 import SingleAltPanel, { altLineFields, loadSingleAlts, scanIntoSingleAlt, type SingleAltProg, type SingleAlts } from "./SingleAlt";
 import KitPieceList, { kitDone, kitHasManual, kitSubs, loadKitParts, pieceNeed, scanIntoKit, type KitParts, type KitProg } from "./KitPieces";
 import WarehouseCount, { type Wh } from "./WarehouseCount";
@@ -809,7 +809,19 @@ export default function WebOrderShip({
         )}
       </div>
 
-      {order && stage === "pick" && <ManualPick qty={perScan} onConfirm={(p, n) => void handleScan(p.sku, p, n)} />}
+      {order && stage === "pick" && (
+        <ManualPick
+          qty={perScan}
+          onConfirm={(p, n) => void handleScan(p.sku, p, n)}
+          {...likelyParts(
+            order.items.filter((i) => i.product_id != null && kitOf(i)).map((i) => ({ kitId: i.product_id as number, units: pickUnits(i) })),
+            kitParts,
+            kitProg,
+            order.items.filter((i) => i.product_id != null && !kitOf(i) && left(i) > 0).map((i) => i.product_id as number),
+            singleAlts,
+          )}
+        />
+      )}
 
       {flash && <Notice kind={flash.kind}>{flash.text}</Notice>}
 

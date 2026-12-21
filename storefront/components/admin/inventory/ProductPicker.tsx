@@ -40,12 +40,16 @@ export default function ProductPicker({
   rich = false,
   actionLabel,
   noKits = false,
+  preferred = [],
+  alternates = [],
 }: {
   onPick: (p: PickRow) => void;
   browse?: boolean;
   paged?: boolean;
   rich?: boolean; // a table like the Products page, with each part's picture
   noKits?: boolean; // leave kits out of the results (only a single part can be chosen here)
+  preferred?: number[]; // product ids still wanted on the order: listed first and highlighted
+  alternates?: number[]; // approved alternatives of those: listed next
   actionLabel?: string; // when set, every result shows a button with this text on its right (the whole row still works as the click)
 }) {
   const [q, setQ] = useState("");
@@ -120,6 +124,8 @@ export default function ProductPicker({
   }
 
   const typed = q.trim().length > 0;
+  const rank = (r: PickRow) => (preferred.includes(r.id) ? 0 : alternates.includes(r.id) ? 1 : 2);
+  const ranked = [...(rows ?? [])].sort((a, b) => rank(a) - rank(b)); // the rest keep the server's order
 
   return (
     <div ref={topRef} className="space-y-2">
@@ -227,10 +233,13 @@ export default function ProductPicker({
           className={`divide-y divide-gray-100 rounded border border-gray-200 bg-white ${paged ? "" : "overflow-y-auto"}`}
           style={paged ? undefined : { maxHeight: "60vh" }}
         >
-          {rows.map((r) => (
-            <li key={r.id}>
-              <button type="button" onClick={() => onPick(r)} className="flex w-full items-center gap-3 px-3 py-2 text-left text-sm hover:bg-gray-50">
+          {ranked.map((r) => (
+            <li key={r.id} className={rank(r) === 0 ? "bg-blue-50" : ""}>
+              <button type="button" onClick={() => onPick(r)} className={`flex w-full items-center gap-3 px-3 py-2 text-left text-sm ${rank(r) === 0 ? "hover:bg-blue-100" : "hover:bg-gray-50"}`}>
                 <span className="min-w-0 flex-1">
+                  {rank(r) < 2 && (
+                    <span className="block text-xs font-semibold text-blue-800">{rank(r) === 0 ? "Needed on this order" : "Approved alternative for this order"}</span>
+                  )}
                   <span className="block font-medium">{r.title}</span>
                   <span className="block text-xs text-gray-500">
                     {r.sku}{r.distributor ? ` · ${r.distributor}` : ""} · on hand {r.quantity_on_hand ?? 0}

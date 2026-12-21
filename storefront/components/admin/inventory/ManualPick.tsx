@@ -5,8 +5,41 @@
 import { useState } from "react";
 import { btn2Cls, btnCls } from "../ui";
 import ProductPicker, { type PickRow } from "./ProductPicker";
+import { pieceDone, type KitParts, type KitProg } from "./KitPieces";
+import type { SingleAlts } from "./SingleAlt";
 
-export default function ManualPick({ qty, onConfirm }: { qty: number; onConfirm: (p: PickRow, qty: number) => void }) {
+/** The product ids the order still wants (its open single parts and open kit pieces), and the approved alternatives of those. */
+export function likelyParts(
+  kits: { kitId: number; units: number }[],
+  parts: KitParts,
+  prog: Record<number, KitProg>,
+  singles: number[],
+  singleAlts: SingleAlts,
+) {
+  const preferred = [...singles];
+  const alternates = singles.flatMap((id) => (singleAlts[id] ?? []).map((a) => a.product_id));
+  for (const k of kits)
+    for (const p of parts[k.kitId] ?? []) {
+      if (pieceDone(p, k.units, prog[k.kitId] ?? {})) continue;
+      for (const s of p.stock) {
+        preferred.push(s.id);
+        alternates.push(...s.alternatives.map((a) => a.product_id));
+      }
+    }
+  return { preferred, alternates };
+}
+
+export default function ManualPick({
+  qty,
+  onConfirm,
+  preferred,
+  alternates,
+}: {
+  qty: number;
+  onConfirm: (p: PickRow, qty: number) => void;
+  preferred?: number[];
+  alternates?: number[];
+}) {
   const [open, setOpen] = useState(false);
   const [sel, setSel] = useState<PickRow | null>(null);
   const [n, setN] = useState(1); // how many to enter for the chosen part: a pack of 5, or a kit piece that needs several
@@ -36,6 +69,8 @@ export default function ManualPick({ qty, onConfirm }: { qty: number; onConfirm:
                 }}
                 actionLabel="Use part"
                 noKits
+                preferred={preferred}
+                alternates={alternates}
               />
             </>
           ) : (
