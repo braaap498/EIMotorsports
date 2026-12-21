@@ -54,6 +54,7 @@ type RepoItem = {
 type DelItem = { listing_id: number; store: string; item_id: string; title: string | null; status: string | null; active: boolean; product_id: number | null; sku: string | null; other_listings: number };
 type ListingDeletePreview = { requested: number; missing: number[]; deletable: DelItem[]; skipped_active: DelItem[] };
 type RepoResp = {
+  max_label_len?: number; // the longest custom label in the database, so the Custom label column fits every page
   store: string;
   seller: string;
   known_store: boolean;
@@ -151,6 +152,14 @@ function EbayLiveListingsInner() {
   const [mainStore, setMainStore] = useState(""); // the store opened first on a first visit
   const [statusF, setStatusF] = useState<string>("all");
   const [repo, setRepo] = useState<RepoResp | null>(null);
+  // width of the Custom label column, in characters: only ever grows, so it does not jump from page to page or search to search
+  const [labelMax, setLabelMax] = useState(14);
+  useEffect(() => {
+    const onPage = (repo?.items ?? []).reduce((m, x) => Math.max(m, (x.custom_label ?? "").length), 0);
+    const n = Math.max(repo?.max_label_len ?? 0, onPage);
+    setLabelMax((m) => (n > m ? n : m));
+  }, [repo]);
+  const labelCh = Math.max(14, labelMax);
   const reqSeq = useRef(0); // only the newest list request may update the screen (typing fast sends several)
   const pageCache = useRef(new Map<string, { t: number; r: RepoResp }>()); // pages already read (the one shown and its neighbours), good for a minute
   const metaRef = useRef<RepoMeta | null>(null); // the last counts read; they arrive after the rows
@@ -1458,7 +1467,7 @@ function EbayLiveListingsInner() {
                   <col className="w-[4rem]" /> {/* photo */}
                   <col /> {/* Listing: takes the rest */}
                   <col className="w-[9.5rem]" /> {/* Store */}
-                  <col className="w-[19rem]" /> {/* Custom label (room for a 3-part kit label) */}
+                  <col style={{ width: `calc(${labelCh}ch * 1.2 + 1rem)` }} /> {/* Custom label: wide enough for the longest label on any page */}
                   <col className="w-[6.5rem]" /> {/* Price */}
                   <col className="w-[10.5rem]" /> {/* Quantity */}
                   <col className="w-[11.5rem]" /> {/* Status */}

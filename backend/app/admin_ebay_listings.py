@@ -300,6 +300,30 @@ _LISTING_JOINS = f"""
 """
 _L_TITLE = "coalesce(nullif(btrim(lr.title), ''), nullif(btrim(la.title), ''), nullif(btrim(lc.title), ''), p.title)"
 _L_LABEL = "coalesce(nullif(btrim(lr.custom_label_sku), ''), nullif(btrim(la.custom_label_sku), ''), p.custom_label_sku)"
+
+
+_LABEL_LEN_CACHE: dict = {"at": 0.0, "n": 0}
+
+
+def _max_label_len(db: Session) -> int:
+    """The length of the longest custom label in the database (from the uploaded report, the eBay lookup, or the product), so the
+    Custom label column can be sized to fit anything on any page. Looked up at most once a minute."""
+    if time.time() - _LABEL_LEN_CACHE["at"] < 60 and _LABEL_LEN_CACHE["n"]:
+        return int(_LABEL_LEN_CACHE["n"])
+    try:
+        n = db.execute(
+            text(
+                "select greatest("
+                "coalesce((select max(length(btrim(custom_label_sku))) from ebay_report_rows), 0), "
+                "coalesce((select max(length(btrim(custom_label_sku))) from ebay_api_details), 0), "
+                "coalesce((select max(length(btrim(custom_label_sku))) from products), 0))"
+            )
+        ).scalar()
+    except Exception:
+        db.rollback()
+        return int(_LABEL_LEN_CACHE["n"] or 0)
+    _LABEL_LEN_CACHE.update(at=time.time(), n=int(n or 0))
+    return int(n or 0)
 # The product's price when it has one; otherwise the price saved for this exact item number (report, then eBay lookup).
 _L_PRICE = "coalesce(p.list_price, lr.price, la.price)"
 # Quantity: our stock on hand. When that is empty or 0 and eBay's available quantity was saved for this exact item number
@@ -587,6 +611,7 @@ def repo_listings(
             }
         )
     out = {
+        "max_label_len": _max_label_len(db),  # the longest custom label anywhere, so the column fits every page
         "store": who["store"],
         "seller": who["seller"],
         "known_store": who["known"],
