@@ -762,7 +762,9 @@ export default function ScanSession({
           <span className="text-sm text-amber-700">
             {offOrder
               ? "A part that is not on this order was added. Remove it to continue."
-              : `${doneCount} of ${shipItems.length} parts done. Scan or enter the rest to commit.`}
+              : progressTotals.d < progressTotals.t
+                ? `${progressTotals.d} of ${progressTotals.t} piece${progressTotals.t === 1 ? "" : "s"} done. Scan or enter the other ${progressTotals.t - progressTotals.d} to commit.`
+                : "A quantity is higher than the order needs. Fix it to commit."}
           </span>
         )}
       </div>
