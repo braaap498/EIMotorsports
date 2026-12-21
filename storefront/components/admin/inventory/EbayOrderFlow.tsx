@@ -340,7 +340,7 @@ export default function EbayOrderFlow({
               </div>
             </Notice>
           )}
-          <ScanSession key={scanKey} mode="ship-other" strict active={active} initialReference={orderRef} progressChannel="eBay" onCommitted={() => {
+          <ScanSession key={scanKey} mode="ship-other" strict active={active} initialReference={orderRef} progressChannel="eBay" shippedAtEbay={!!order?.shipped_at_ebay} onCommitted={() => {
               justCommitted.current = true;
               void load();
             }}

@@ -35,6 +35,7 @@ export default function ScanSession({
   onCommitted,
   strict = false,
   progressChannel,
+  shippedAtEbay = false,
 }: {
   mode: "receive" | "ship-other";
   active: boolean;
@@ -47,6 +48,8 @@ export default function ScanSession({
   /** Set for an order opened from the order queue ("eBay" or "Amazon"): the scans are saved as they are made, so leaving the
       order or refreshing does not lose them, and the queue shows how far the pick got. */
   progressChannel?: "eBay" | "Amazon";
+  /** eBay already shows this order as shipped: there is no label to buy after the commit, so the "label comes next" words are left out. */
+  shippedAtEbay?: boolean;
 }) {
   const { can } = useAccess();
   const receive = mode === "receive";
@@ -481,7 +484,7 @@ export default function ScanSession({
         {receive
           ? "Scan the shelf label or the box label of each part that arrived. Scan the same part again to add one more, or type a quantity in the box on the right before you scan. Nothing changes in stock until you press Commit."
           : strict
-            ? "Scan each part on this order, or enter it by hand if the barcode will not scan. When every part is checked off, press Commit. The eBay label comes next."
+            ? "Scan each part on this order, or enter it by hand if the barcode will not scan. When every part is checked off, press Commit." + (shippedAtEbay ? "" : " The eBay label comes next.")
             : "For an eBay (or other non-website) sale: scan each part you pack. This records what left the shelf. It does not subtract stock again, because the sale already did."}
       </p>
 
@@ -603,6 +606,7 @@ export default function ScanSession({
             />
           ))}
           <ManualPick
+            key={initialReference || "no-order"} /* a new order starts with the search closed again */
             qty={perScan}
             onConfirm={(p, n) => {
               place({ id: p.id, sku: p.sku, title: p.title, quantity_on_hand: p.quantity_on_hand, bin_location: p.bin_location, thumb: p.thumb }, null, true, n);
@@ -733,7 +737,7 @@ export default function ScanSession({
               {receive
                 ? `Add ${units} unit${units === 1 ? "" : "s"} across ${lines.length} part${lines.length === 1 ? "" : "s"} to stock?`
                 : strict
-                  ? `Commit ${units} unit${units === 1 ? "" : "s"} picked for ${reference.trim()}? The eBay label comes next.`
+                  ? `Commit ${units} unit${units === 1 ? "" : "s"} picked for ${reference.trim()}?${shippedAtEbay ? "" : " The eBay label comes next."}`
                   : `Record ${units} unit${units === 1 ? "" : "s"} shipped on ${reference.trim()}?`}
             </span>
             <button className={btnCls} disabled={busy} onClick={commit}>

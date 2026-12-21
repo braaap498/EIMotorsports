@@ -14,6 +14,11 @@ export default function ManualPick({ qty, onConfirm }: { qty: number; onConfirm:
     setOpen(false);
     setSel(null);
   };
+  // after a part is entered the search box stays open for the next part of the same order (a new order starts closed again)
+  const done = () => {
+    setSel(null);
+    setN(1);
+  };
   return (
     <div>
       <button type="button" className="text-sm font-medium underline" onClick={() => (open ? close() : setOpen(true))}>
@@ -54,7 +59,7 @@ export default function ManualPick({ qty, onConfirm }: { qty: number; onConfirm:
                   className={btnCls}
                   onClick={() => {
                     onConfirm(sel, n);
-                    close();
+                    done();
                   }}
                 >
                   Yes, that is the part
