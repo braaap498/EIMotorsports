@@ -312,7 +312,7 @@ function EditCell({
   const [note, setNote] = useState<Note>("");
   const dirty = useRef(false);
   const saved = useRef(value.trim()); // the last figure the server has
-  const timer = useRef<ReturnType<typeof setTimeout>>();
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const queue = useRef<Promise<unknown>>(Promise.resolve()); // saves go one at a time, in order
 
   // Follow the server's value, but never while you're mid-edit.
