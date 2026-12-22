@@ -66,6 +66,7 @@ MOVE_TABLES = {
     "stock_reservations",     # live holds follow the part, so an order waiting to be picked keeps its hold
     "product_barcodes",       # scanning an old label still finds the kept part
     "inventory_batch_lines",  # receiving / shipping history follows the part
+    "supplier_product_links", # "this catalog part has a product": now the kept one, so it isn't made again (saved for unmerge)
 }
 # Tables whose rows are only descriptions of the deleted duplicates; they go with the product.
 DROP_TABLES = {
@@ -776,6 +777,8 @@ def merge(body: MergeIn, db: Session = Depends(get_db), user: AuthUser = Depends
                                   from product_item_specifics s where s.product_id = any(cast(:ids as bigint[]))),
                   'kitparts',  (select coalesce(jsonb_agg(to_jsonb(k)), jsonb_build_array())
                                   from product_kit_parts k where k.product_id = any(cast(:ids as bigint[]))),
+                  'supplierlinks', (select coalesce(jsonb_agg(to_jsonb(sl)), jsonb_build_array())
+                                  from supplier_product_links sl where sl.product_id = any(cast(:ids as bigint[]))),
                   'listings',  (select coalesce(jsonb_agg(jsonb_build_object(
                                     'id', cl.id, 'product_id', cl.product_id,
                                     'channel_id', cl.channel_id, 'external_id', cl.external_id)),
@@ -1392,6 +1395,17 @@ def unmerge(log_id: int, body: UnmergeIn, db: Session = Depends(get_db), user: A
             }
             _restore_rows(db, "product_kit_parts", [r for r in kit if r.get("id") not in taken])
             _restore_rows(db, "product_kit_parts", [r for r in kit if r.get("id") in taken], skip_id=True)
+
+        # ---- catalog links go back too (merges saved before this have none in their snapshot)
+        for r in snap.get("supplierlinks") or []:
+            if r.get("product_id") in rs:
+                db.execute(
+                    text(
+                        "update supplier_product_links set product_id = :p "
+                        "where supplier = :sup and supplier_sku = :k and product_id = :s"
+                    ),
+                    {"p": r["product_id"], "sup": r["supplier"], "k": r["supplier_sku"], "s": sid},
+                )
 
         # ---- 3. eBay links go back to their own product ----------------------------------
         cl_pairs = plan["cl_pairs"]
