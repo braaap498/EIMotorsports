@@ -57,7 +57,7 @@ from app.database import _session_factory, get_db
 from app.ebay_listing_photos import listing_thumbs, pick_thumb
 from app.images import thumb_url
 from app.ebay_edit import NS, _ensure_zero_table, _failed, _first_message, _read_item, _trading
-from app.stock import alt_share, available_sql, lock_products, take_alternative_units, take_kit_components
+from app.stock import alt_share, available_sql, lock_products, same_part_sql, take_alternative_units, take_kit_components
 
 log = logging.getLogger(__name__)
 
@@ -620,7 +620,36 @@ def _available(db: Session, product_id: int, listing_dropship: bool = False) -> 
     return effective(db, product_id, listing_dropship)
 
 
+def _sharing_parts(db: Session, product_id: int) -> list[int]:
+    """The product plus, when a kit or a kit's part changed hands, everything whose quantity moves with it: the single-part
+    products that are its parts, and every kit that uses them."""
+    try:
+        with db.begin_nested():
+            ids = db.execute(
+                text(
+                    "with mine as (select * from product_kit_parts where product_id = :p), "
+                    "used as (select distinct k2.product_id as id, k2.id as line from mine k join product_kit_parts k2 on "
+                    + same_part_sql("k", "k2") + ") select id from used"
+                ),
+                {"p": product_id},
+            ).scalars().all()
+        return sorted({int(product_id), *map(int, ids)})
+    except Exception:
+        log.exception("could not find the products sharing parts with %s", product_id)
+        return [int(product_id)]
+
+
 def enqueue_product(db: Session, product_id: int) -> int:
+    """Queue quantity updates for this product and every product whose quantity moves with it (kits and their parts)."""
+    count = 0
+    for pid in _sharing_parts(db, product_id):
+        n = _enqueue_one(db, pid)
+        if pid == int(product_id):
+            count = n
+    return count
+
+
+def _enqueue_one(db: Session, product_id: int) -> int:
     """Queue a quantity update for each eBay listing of this product, on stores that allow it."""
     rows = db.execute(
         text(

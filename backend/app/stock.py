@@ -34,19 +34,46 @@ def _live(alias: str = "r") -> str:
     return f"({alias}.status = 'reserved' or ({alias}.status = 'hold' and {alias}.expires_at > now()))"
 
 
-def set_aside_sql(p: str = "p") -> str:
-    """SQL: units of product `p` promised to paid orders or open checkouts."""
+def direct_set_aside_sql(p: str = "p") -> str:
+    """SQL: units of product `p` itself on paid orders or open checkouts (not counting kits it is a part of)."""
     return (
         "coalesce((select sum(r.quantity) from stock_reservations r "
         f"where r.product_id = {p}.id and {_live('r')}), 0)"
     )
 
 
-def reserved_paid_sql(p: str = "p") -> str:
-    """SQL: units of product `p` promised to PAID orders that have not been picked yet."""
+def kit_demand_sql(p: str = "p", paid_only: bool = False) -> str:
+    """SQL: units of single-part product `p` promised through KIT orders: for each reserved kit, each part it needs that `p` is.
+    When several of our products are that same part, the one with the most free stock carries it (the one a pick takes from first).
+    0 for kits and for products that are not a distributor part."""
+    live = "dr.status = 'reserved'" if paid_only else _live("dr")
     return (
-        "coalesce((select sum(r.quantity) from stock_reservations r "
-        f"where r.product_id = {p}.id and r.status = 'reserved'), 0)"
+        "coalesce((select sum(cast(ceil(cast(dem.pieces as numeric) / greatest(coalesce(mine.quantity, 1), 1)) as integer)) "
+        "from product_kit_parts mine cross join lateral ("
+        "  select dr.id, sum(dr.quantity * greatest(coalesce(dk.quantity, 1), 1)) as pieces "
+        "  from stock_reservations dr join product_kit_parts dk on dk.product_id = dr.product_id "
+        f"  where {live} and {same_part_sql('dk', 'mine')} "
+        "    and (select count(*) from product_kit_parts dn where dn.product_id = dr.product_id) >= 2 "
+        f"    and {p}.id = (select dc.product_id from product_kit_parts dc join products dcp on dcp.id = dc.product_id "
+        f"      where {same_part_sql('dk', 'dc')} and dc.product_id <> dr.product_id "
+        "        and (select count(*) from product_kit_parts dn2 where dn2.product_id = dc.product_id) = 1 "
+        f"      order by coalesce(dcp.quantity_on_hand, 0) - {direct_set_aside_sql('dcp')} desc, dcp.id limit 1) "
+        "  group by dr.id) dem "
+        f"where mine.product_id = {p}.id "
+        f"  and (select count(*) from product_kit_parts dn3 where dn3.product_id = {p}.id) = 1), 0)"
+    )
+
+
+def set_aside_sql(p: str = "p") -> str:
+    """SQL: units of product `p` promised to paid orders or open checkouts, on its own or as a part of a kit."""
+    return f"({direct_set_aside_sql(p)} + {kit_demand_sql(p)})"
+
+
+def reserved_paid_sql(p: str = "p") -> str:
+    """SQL: units of product `p` promised to PAID orders that have not been picked yet, on its own or in a kit."""
+    return (
+        "(coalesce((select sum(r.quantity) from stock_reservations r "
+        f"where r.product_id = {p}.id and r.status = 'reserved'), 0) + {kit_demand_sql(p, paid_only=True)})"
     )
 
 
@@ -62,16 +89,17 @@ def same_part_sql(k: str = "k", k2: str = "k2") -> str:
     )
 
 
-def _alt_units_sql(k: str, p: str, excl: str | None = None) -> str:
+def _alt_units_sql(k: str, p: str, excl: str | None = None, aside=None) -> str:
     """SQL (a subquery body, one row): pieces of kit line `k`'s part that its approved ALTERNATIVES (table part_alternatives) add to our shelf.
     Alternatives are between single-part products and work both ways. part_alternatives.qty_ratio = units of B used per unit of A, so
     when the matching product is A one free B covers 1/ratio of it, and when it is B one free A covers `ratio` of it.
     Each alternative product is counted ONCE per line (its stock can only be used once), however many stock products list it.
     `excl` is the SQL for the kit's own id (default `{p}.id`)."""
     excl = excl or f"{p}.id"
+    aside = aside or set_aside_sql
     return (
         "select coalesce(sum(x.units), 0) as units from ("
-        "select p3.id, max(greatest(0, coalesce(p3.quantity_on_hand, 0) - " + set_aside_sql("p3") + ") "
+        "select p3.id, max(greatest(0, coalesce(p3.quantity_on_hand, 0) - " + aside("p3") + ") "
         "  * (case when pa.product_a = p2.id then 1.0 / greatest(pa.qty_ratio, 0.0001) else pa.qty_ratio end) "
         "  * (select max(greatest(coalesce(k5.quantity, 1), 1)) from product_kit_parts k5 where k5.product_id = p3.id)) as units "
         "from product_kit_parts k2 join products p2 on p2.id = k2.product_id "
@@ -87,22 +115,25 @@ def _alt_units_sql(k: str, p: str, excl: str | None = None) -> str:
     )
 
 
-def kit_shelf_sql(p: str = "p") -> str:
+def kit_shelf_sql(p: str = "p", free: bool = False) -> str:
     """SQL: how many complete kits OUR OWN shelf can make for a kit (a product with two or more distributor parts). The number saved
     on the kit itself is NOT used. For each distributor part, the pieces on our shelf are counted from our own SINGLE-part products
     that are that same distributor part (their available count x pieces per product); the part with the fewest kits decides.
-    A part that no single-part product of ours matches counts as 0."""
+    A part that no single-part product of ours matches counts as 0.
+    free=False is what is on the shelf for this kit (parts sold on their own are gone; parts waiting for kit orders still count);
+    free=True also takes off the parts promised to any kit order."""
+    aside = set_aside_sql if free else direct_set_aside_sql
     return (
         "(select coalesce(min(cast(floor(cast(coalesce(sh.units, 0) + coalesce(alt.units, 0) as numeric) / greatest(coalesce(k.quantity, 1), 1)) as integer)), 0) "
         "from product_kit_parts k "
         "left join lateral ("
-        "  select sum(greatest(0, coalesce(p2.quantity_on_hand, 0) - " + set_aside_sql("p2") + ") * greatest(coalesce(k2.quantity, 1), 1)) as units "
+        "  select sum(greatest(0, coalesce(p2.quantity_on_hand, 0) - " + aside("p2") + ") * greatest(coalesce(k2.quantity, 1), 1)) as units "
         "  from product_kit_parts k2 join products p2 on p2.id = k2.product_id "
         f"  where {same_part_sql('k', 'k2')} "
         f"    and p2.id <> {p}.id "
         "    and (select count(*) from product_kit_parts k3 where k3.product_id = p2.id) = 1"
         ") sh on true "
-        "left join lateral (" + _alt_units_sql("k", p) + ") alt on true "
+        "left join lateral (" + _alt_units_sql("k", p, aside=aside) + ") alt on true "
         f"where k.product_id = {p}.id)"
     )
 
@@ -119,7 +150,10 @@ def shelf_sql(p: str = "p") -> str:
 def available_sql(p: str = "p") -> str:
     """SQL: what customers can still buy from our shelf. Never negative. For a kit this comes from the single-part products that
     make it up (kit_shelf_sql), not from the number saved on the kit."""
-    return f"greatest(0, {shelf_sql(p)} - {set_aside_sql(p)})"
+    # a kit: what its own shelf count leaves after its own orders, and never more than its parts can still make
+    kit = f"least({kit_shelf_sql(p)} - {direct_set_aside_sql(p)}, {kit_shelf_sql(p, free=True)})"
+    single = f"coalesce({p}.quantity_on_hand, 0) - {set_aside_sql(p)}"
+    return f"greatest(0, case when {_is_kit_sql(p)} then {kit} else {single} end)"
 
 
 def lock_products(db: Session, ids) -> dict:
@@ -260,7 +294,7 @@ def take_kit_components(db: Session, kit_id: int, units: int, ref: str, by: str,
                 aside = {
                     r.id: int(r.aside)
                     for r in db.execute(
-                        text(f"select p.id, {set_aside_sql('p')} as aside from products p where p.id = any(cast(:i as bigint[]))"),
+                        text(f"select p.id, {direct_set_aside_sql('p')} as aside from products p where p.id = any(cast(:i as bigint[]))"),
                         {"i": sorted(singles)},
                     ).all()
                 }
@@ -404,15 +438,8 @@ def place_holds(db: Session, order_id: int, wanted: dict[int, int]) -> None:
         if row is None:
             unavailable = True
             break
-        taken = db.execute(
-            text(
-                "select coalesce(sum(r.quantity), 0) from stock_reservations r "
-                f"where r.product_id = :p and {_live('r')}"
-            ),
-            {"p": pid},
-        ).scalar()
-        shelf = db.execute(text(f"select {shelf_sql('p')} from products p where p.id = :p"), {"p": pid}).scalar()
-        if qty > max(0, int(shelf or 0) - int(taken)) + extra.get(pid, 0):
+        free = db.execute(text(f"select {available_sql('p')} from products p where p.id = :p"), {"p": pid}).scalar()
+        if qty > int(free or 0) + extra.get(pid, 0):
             unavailable = True
             break
     if unavailable:

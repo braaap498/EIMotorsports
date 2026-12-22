@@ -348,7 +348,8 @@ def _stock_cte(kind: str, status: str, words: int) -> str:
     return (
         f"with base as ({base}), "
         "calc as (select b.*, greatest(0, least(b.qty, b.set_aside - b.before_qty)) as reserved from base b), "
-        "wr as (select c.*, c.qty - c.reserved as available from calc c) "
+        "wr as (select c.*, case when c.is_kit then greatest(0, least(c.qty - c.reserved, "
+        f"(select {kit_shelf_sql('kp', free=True)} from products kp where kp.id = c.id))) else c.qty - c.reserved end as available from calc c) "
     )
 
 

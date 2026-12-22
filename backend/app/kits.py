@@ -1085,12 +1085,12 @@ def availability_of(db: Session, product_id: int) -> Optional[dict]:
     # aside), counted in pieces. This is what a kit's E&I warehouse quantity is made from (app/stock.py kit_shelf_sql).
     ours = {}
     if len(parts) > 1:
-        from app.stock import same_part_sql, set_aside_sql
+        from app.stock import direct_set_aside_sql, same_part_sql
 
         for r in db.execute(
             text(
                 "select k.id, coalesce(("
-                "  select sum(greatest(0, coalesce(p2.quantity_on_hand, 0) - " + set_aside_sql("p2") + ") * greatest(coalesce(k2.quantity, 1), 1)) "
+                "  select sum(greatest(0, coalesce(p2.quantity_on_hand, 0) - " + direct_set_aside_sql("p2") + ") * greatest(coalesce(k2.quantity, 1), 1)) "
                 "  from product_kit_parts k2 join products p2 on p2.id = k2.product_id "
                 f"  where {same_part_sql('k', 'k2')} and p2.id <> :p "
                 "    and (select count(*) from product_kit_parts k3 where k3.product_id = p2.id) = 1), 0) as units "
