@@ -44,6 +44,7 @@ from sqlalchemy.orm import Session
 from app.admin_catalog import finish
 from app.auth import AuthUser, require_admin
 from app.database import get_db
+from app.skus import shelf_code_for
 from app.ebay_oauth import MAIN_STORE
 from app.skus import PLACEHOLDER_SKU, clean_ebay_item_id
 
@@ -288,6 +289,56 @@ def _brand_names(db: Session, ids: list) -> dict:
             return {r.id: r.name for r in rows}
     except Exception:
         return {}
+
+
+# --------------------------------------------------------------------------
+# the EI- number: the kept product takes the best one of the merged group
+# --------------------------------------------------------------------------
+def _best_sku(products: list[dict]) -> Optional[tuple[str, int]]:
+    """(sku, product id) of the lowest assigned EI- number. Catalog parts are numbered below kits and everything else
+    (see sku_reserve), so lowest = the catalog part's own number."""
+    got = [(str(p["sku"]), int(p["id"])) for p in products
+           if re.fullmatch(r"EI-[0-9]{7}", str(p.get("sku") or "")) and p["sku"] != "EI-0000000"]
+    return min(got) if got else None
+
+
+def _carry_sku(db: Session, sid: int, products: list[dict]) -> Optional[str]:
+    """Run AFTER the duplicates are deleted (their number is then free). Also moves the shelf barcode role and the reservation."""
+    best = _best_sku(products)
+    if not best or best[1] == sid:
+        return None
+    sku, donor = best
+    args = {"p": sid, "s": sku, "d": donor, "c": shelf_code_for(sku)}
+    db.execute(text("update products set sku = :s, updated_at = now() where id = :p"), args)
+    # the kept part's old EIB- label still scans, but is no longer the one to print
+    db.execute(text("update product_barcodes set is_auto = false where product_id = :p and kind = 'shelf' and is_auto "
+                    "and code like 'EIB-%' and upper(code) <> :c"), args)
+    db.execute(text("update product_barcodes set kind = 'shelf', is_auto = true where product_id = :p and upper(code) = :c"), args)
+    db.execute(text("update po_receiving_issues set sku = :s where product_id = :p"), args)
+    db.execute(text("update ebay_listings set sku = :s where product_id = :p and sku is not null"), args)
+    if db.execute(text("select to_regclass('public.sku_reservations') is not null")).scalar():
+        db.execute(text("update sku_reservations set product_id = null where product_id in (:p, :d)"), args)
+        db.execute(text("update sku_reservations set product_id = :p where number = cast(substr(:s, 4) as integer)"), args)
+    return sku
+
+
+def _return_sku(db: Session, sid: int, snap_products: dict[int, dict]) -> None:
+    """Undo _carry_sku before an unmerge puts the old products back (their number must be free first)."""
+    best = _best_sku(list(snap_products.values()))
+    if not best or best[1] == sid:
+        return
+    sku, donor = best
+    now = db.execute(text("select sku from products where id = :p"), {"p": sid}).scalar()
+    old = (snap_products.get(sid) or {}).get("sku")
+    if now != sku or not old:
+        return  # the number was never carried over (or was changed since)
+    args = {"p": sid, "s": old, "d": donor, "c": shelf_code_for(sku), "o": shelf_code_for(old)}
+    db.execute(text("update products set sku = :s, updated_at = now() where id = :p"), args)
+    db.execute(text("update product_barcodes set is_auto = true where product_id = :p and kind = 'shelf' and upper(code) = :o"), args)
+    db.execute(text("update po_receiving_issues set sku = :s where product_id = :p"), args)
+    db.execute(text("update ebay_listings set sku = :s where product_id = :p and sku is not null"), args)
+    if db.execute(text("select to_regclass('public.sku_reservations') is not null")).scalar():
+        db.execute(text("update sku_reservations set product_id = :d where product_id = :p"), args)
 
 
 # --------------------------------------------------------------------------
@@ -971,6 +1022,9 @@ def merge(body: MergeIn, db: Session = Depends(get_db), user: AuthUser = Depends
         # ---- delete the duplicates (descriptive child rows cascade) ---------------------
         db.execute(text("delete from products where id = any(cast(:m as bigint[]))"), {"m": merged})
 
+        # ---- the EI- number follows the group: the kept part takes the catalog part's number
+        carried = _carry_sku(db, sid, json.loads(snap_json)["products"])
+
         # ---- verify nothing was lost BEFORE committing ----------------------------------
         def count(table: str) -> int:
             if table == "purchase_order_lines":
@@ -1015,6 +1069,7 @@ def merge(body: MergeIn, db: Session = Depends(get_db), user: AuthUser = Depends
             "listing_records_saved": saved,
             "fitment_vehicles": len(vids),
             "quantity_on_hand": body.quantity_on_hand,
+            "sku_carried": carried,
         }
     except HTTPException:
         raise
@@ -1337,6 +1392,8 @@ def unmerge(log_id: int, body: UnmergeIn, db: Session = Depends(get_db), user: A
             raise HTTPException(400, "Type a stock quantity for every product being restored")
 
         snap = plan["snap"]
+
+        _return_sku(db, sid, plan["snap_products"])
 
         # ---- 1. the products themselves, under their old ids ----------------------------
         rows = []
