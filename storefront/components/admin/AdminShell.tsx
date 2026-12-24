@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import { api, ApiError, errMsg } from "../../lib/adminApi";
+import { clearAlertCache, loadAlertCache, saveAlertCache } from "../../lib/alertCache";
 import { getSupabase } from "../../lib/supabase";
 import { Notice, btnCls, btn2Cls, inputCls, Field } from "./ui";
 import PasswordInput from "./PasswordInput";
@@ -198,7 +199,7 @@ export default function AdminShell({ children }: { children: ReactNode }) {
   const [role, setRole] = useState("");
   const [permissions, setPermissions] = useState<string[]>([]);
   // How many Dashboard messages of each color there are, shown as badges on the Dashboard menu item (GET /dashboard/alert-counts).
-  const [alertCounts, setAlertCounts] = useState<{ critical: number; warning: number; notice: number } | null>(null);
+  const [alertCounts, setAlertCounts] = useState<{ critical: number; warning: number; notice: number } | null>(() => loadAlertCache("counts"));
   const [daysLeft, setDaysLeft] = useState<number | null>(null);
   const [problem, setProblem] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -250,6 +251,8 @@ export default function AdminShell({ children }: { children: ReactNode }) {
 
     async function check(hasSession: boolean, sessionEmail: string) {
       if (!hasSession) {
+        clearAlertCache();
+        setAlertCounts(null);
         if (active) setStatus("signedout");
         return;
       }
@@ -306,7 +309,10 @@ export default function AdminShell({ children }: { children: ReactNode }) {
     const load = async () => {
       try {
         const r = await api<{ critical: number; warning: number; notice: number }>("/dashboard/alert-counts");
-        if (live) setAlertCounts(r);
+        if (live) {
+          setAlertCounts(r);
+          saveAlertCache("counts", r);
+        }
       } catch {
         /* keep the badges that are showing; the Dashboard itself reports a failed load */
       }

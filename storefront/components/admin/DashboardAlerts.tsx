@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { api, errMsg } from "../../lib/adminApi";
+import { loadAlertCache, saveAlertCache } from "../../lib/alertCache";
 
 /* Important messages across the top of the Dashboard, colored by importance:
    red = critical (act now), orange = warning (fix soon), yellow = notice, blue = information.
@@ -23,9 +24,12 @@ const STYLE: Record<Level, { box: string; tag: string; label: string; icon: stri
 const REFRESH_MS = 5 * 60 * 1000;
 
 export default function DashboardAlerts() {
-  const [alerts, setAlerts] = useState<Alert[] | null>(null);
+  // start with what was shown last time; load() replaces it
+  const [saved] = useState(() => loadAlertCache<{ alerts: Alert[]; failed?: string[] }>("alerts"));
+  const [alerts, setAlerts] = useState<Alert[] | null>(saved?.alerts ?? null);
+  const [updating, setUpdating] = useState(true);
   const [open, setOpen] = useState<Set<string>>(new Set());
-  const [failed, setFailed] = useState<string[]>([]); // checks the server could not run
+  const [failed, setFailed] = useState<string[]>(saved?.failed ?? []); // checks the server could not run
   const [loadError, setLoadError] = useState(""); // the request itself failed
 
   const load = useCallback(async () => {
@@ -34,9 +38,12 @@ export default function DashboardAlerts() {
       setAlerts(r.alerts);
       setFailed(r.failed ?? []);
       setLoadError("");
+      saveAlertCache("alerts", r);
     } catch (e) {
       // keep what is shown, but say so: an empty Dashboard must not hide a broken one
       setLoadError(errMsg(e));
+    } finally {
+      setUpdating(false);
     }
   }, []);
 
@@ -48,6 +55,7 @@ export default function DashboardAlerts() {
 
   const problems = (
     <>
+      {updating && alerts && <p className="text-xs text-gray-500">Checking for updates…</p>}
       {loadError && (
         <p className="text-sm text-red-700" role="alert">
           The Dashboard messages could not be loaded: {loadError}
@@ -66,7 +74,7 @@ export default function DashboardAlerts() {
     return (
       <div className="space-y-1">
         {problems}
-        {!loadError && failed.length === 0 && <p className="text-xs text-gray-500">No messages. Every check ran and nothing needs attention.</p>}
+        {!updating && !loadError && failed.length === 0 && <p className="text-xs text-gray-500">No messages. Every check ran and nothing needs attention.</p>}
       </div>
     );
   }
