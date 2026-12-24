@@ -262,9 +262,9 @@ def by_kit(kit_id: int, db: Session = Depends(get_db)):
     for ln in lines:
         mfr = nums[ln.id].mfr if ln.id in nums else None
         lead = ln.part_number
-        # The manufacturer number leads only when the piece's Manufacturer # box is ticked, or the label doesn't have the distributor SKU.
-        # (The two can be the same digits with different dashes, so both "match" the label: the box decides.)
-        if mfr and (nums[ln.id].use_mfr or norm(ln.part_number) not in in_label):
+        # The distributor SKU leads. The manufacturer number leads only when the piece's Manufacturer # box is ticked, or the label is
+        # really written with it. A label that has neither number (an older or different one) leaves the SKU in front.
+        if mfr and (nums[ln.id].use_mfr or (norm(ln.part_number) not in in_label and norm(mfr) in in_label)):
             lead = mfr
         stock = stock_products_for_kit_part(db, ln.id)
         info = db.execute(
