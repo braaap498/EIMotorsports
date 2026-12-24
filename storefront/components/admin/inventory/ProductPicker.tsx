@@ -86,10 +86,16 @@ export default function ProductPicker({
     }
   }
 
-  // Browse mode: list everything at first, then refine as the person types.
+  // Results come up as the person types (Enter and the Search button still work). Browse mode also lists everything at first.
   useEffect(() => {
-    if (!browse) return;
     const t = q.trim();
+    if (!browse && t.length < 2) {
+      seq.current++; // drop any answer still on its way
+      setRows(null);
+      setError("");
+      setBusy(false);
+      return;
+    }
     if (t.length === 1) return; // wait for a second character
     const start = paged ? offset : 0;
     const h = setTimeout(() => fetchRows(t, start), t && start === 0 ? 300 : 0); // wait while typing, but not when turning a page
