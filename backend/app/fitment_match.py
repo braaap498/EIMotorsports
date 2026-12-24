@@ -251,7 +251,7 @@ def parse_fitment_paste(text: str, extra_makes: Optional[list[str]] = None) -> d
     Parse copied fitment text shaped like:   Make / year / model / model / year / model ... / Make / year ...
     or one line per model with its year range:   HONDA Rancher 420 4x4 EPS 2020 - 2024
     A line is a MAKE when the next line is a year and either its name is a known make, or it is the first line,
-    or the year jumps back up (years run newest to oldest inside a make, so the next make restarts higher).
+    or the year jumps back up (years run newest to oldest inside a make, so the next make restarts higher; a repeated year doesn't count).
     Returns {"makes": [{"make", "models": [{"model", "years": [..]}]}], "warnings": [..]}.
     """
     lines = [re.sub(r"\s+", " ", ln).strip() for ln in (text or "").replace("\t", "\n").splitlines()]
@@ -294,9 +294,9 @@ def parse_fitment_paste(text: str, extra_makes: Optional[list[str]] = None) -> d
         if nxt is not None:
             if _norm(ln) in known or cur_make is None or cur_year is None:
                 is_make = True
-            elif newest_first and nxt >= cur_year:
+            elif newest_first and nxt > cur_year:  # the SAME year again is just another model in that year
                 is_make = True
-            elif not newest_first and nxt <= cur_year:
+            elif not newest_first and nxt < cur_year:
                 is_make = True
         if is_make:
             cur_make, cur_year = ln, None
