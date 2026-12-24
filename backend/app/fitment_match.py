@@ -246,10 +246,46 @@ def _parse_range_paste(lines: list[str], known: set[str], known_names: dict[str,
 
 
 
+# A table with one row per year:   "2006<tab>Yamaha<tab>Blaster 200"   (under an optional "Year Make Model" heading)
+def _parse_table_paste(text: str, known: set[str], known_names: dict[str, str]) -> Optional[dict]:
+    """Parse the Year / Make / Model table. Returns None when the text is not in that format. A model written as a
+    link, "[Blaster 200](https://...)", is just its name. Without tabs, the make must be one we know."""
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    lines = [re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", ln) for ln in lines]
+    head = [ln for ln in lines if re.fullmatch(r"(?i)year\s+make\s+model", ln)]
+    body = [ln for ln in lines if ln not in head and not re.match(r"(?i)^notes?\s*[:\-]", ln)]
+    rows, bad = [], []
+    for ln in body:
+        cells = [re.sub(r"\s+", " ", c).strip() for c in ln.split("\t") if c.strip()]
+        if len(cells) >= 3 and _is_year_line(cells[0]):
+            rows.append((int(cells[0]), cells[1], cells[2]))
+            continue
+        m = re.match(r"^((?:19|20)\d{2})\s+(.+)$", re.sub(r"\s+", " ", ln))
+        make, model = _split_make(m.group(2), known) if m else ("", "")
+        if model and (head or _norm(make) in known) and _is_year_line(m.group(1)):
+            rows.append((int(m.group(1)), make, model))
+        else:
+            bad.append(ln)
+    if not rows or len(rows) < len(bad):
+        return None
+    makes: dict[str, dict] = {}
+    for year, make_raw, model in rows:
+        make = _tidy_make(make_raw, known_names)
+        mk = makes.setdefault(_norm(make), {"make": make, "models": {}})
+        mk["models"].setdefault(model, set()).add(year)
+    out = []
+    for mk in makes.values():
+        models = [{"model": name, "years": sorted(ys)} for name, ys in mk["models"].items()]
+        models.sort(key=lambda m: m["model"].lower())
+        out.append({"make": mk["make"], "models": models})
+    return {"makes": out, "warnings": [f"Ignored \"{ln}\": not a year, make and model." for ln in bad][:50]}
+
+
 def parse_fitment_paste(text: str, extra_makes: Optional[list[str]] = None) -> dict:
     """
     Parse copied fitment text shaped like:   Make / year / model / model / year / model ... / Make / year ...
     or one line per model with its year range:   HONDA Rancher 420 4x4 EPS 2020 - 2024
+    or a table with one row per year:   2006 <tab> Yamaha <tab> Blaster 200
     A line is a MAKE when the next line is a year and either its name is a known make, or it is the first line,
     or the year jumps back up (years run newest to oldest inside a make, so the next make restarts higher; a repeated year doesn't count).
     Returns {"makes": [{"make", "models": [{"model", "years": [..]}]}], "warnings": [..]}.
@@ -261,6 +297,9 @@ def parse_fitment_paste(text: str, extra_makes: Optional[list[str]] = None) -> d
     known = {_norm(m) for m in KNOWN_MAKES} | {_norm(m) for m in (extra_makes or [])}
     known.discard("")
     known_names = {_norm(m): m for m in list(KNOWN_MAKES) + list(extra_makes or [])}
+    by_table = _parse_table_paste(text, known, known_names)  # from the raw text: its tabs separate the columns
+    if by_table is not None:
+        return by_table
     by_range = _parse_range_paste(lines, known, known_names)
     if by_range is not None:
         return by_range
