@@ -1530,7 +1530,7 @@ _QUEUE_UNSHIPPED = """
                      where oi.order_id = o.id and (p.title ilike :like or p.sku_display ilike :like)))
   union all
   select 'eBay'::text, l.ebay_order_id, min(coalesce(l.sale_date, l.created_at)),
-         sum(l.quantity * coalesce(l.pieces_per_sale, 1))::int, min(coalesce(l.title, '')), count(*)::int, min(l.store), null::bigint,
+         sum(l.quantity * coalesce(l.pieces_per_sale, 1))::int, coalesce((array_agg(l.title order by l.id) filter (where l.product_id is not null))[1], min(l.title), ''), count(*)::int, min(l.store), null::bigint,
          case when bool_or(o.shipped_at_ebay is not null) then 'shipped'
               when bool_and(l.state = 'dropship') then 'dropship'
               when bool_and(l.state = 'picked') then 'ship'
@@ -2396,7 +2396,8 @@ def ship_lines(reference: str = Query(..., max_length=100), db: Session = Depend
     rows = db.execute(
         text(
             f"select l.product_id, p.sku_display as sku, p.custom_label_sku as custom_label, p.title, p.bin_location, sum(l.quantity * coalesce(l.pieces_per_sale, 1)) as units, "
-            + ("null::text as item_id, " if amazon else "(array_agg(l.ebay_item_id order by l.id))[1]::text as item_id, ")
+            + ("null::text as item_id, null::text as listing_title, " if amazon else
+               "(array_agg(l.ebay_item_id order by l.id))[1]::text as item_id, (array_agg(nullif(trim(l.title), '') order by l.id))[1] as listing_title, ")
             + f"(select count(*) from product_kit_parts k where k.product_id = l.product_id) >= 2 as is_kit "
             f"from {table} l join products p on p.id = l.product_id "
             f"where lower(l.{col}) = lower(:r) and l.state = 'reserved' and l.product_id is not null "
@@ -2405,13 +2406,13 @@ def ship_lines(reference: str = Query(..., max_length=100), db: Session = Depend
         {"r": ref},
     ).all()
     thumbs = _thumbs_for(db, [r.product_id for r in rows])
-    # on an eBay order the photo is the one of the listing that sold, so the picker sees the variant that was bought
+    # on an eBay order the photo and title are those of the listing that sold (same as the Pick & ship list), so the picker sees what was bought
     ebay_thumbs = {} if amazon else listing_thumbs(db, [r.item_id for r in rows])
     wh = warehouse_counts(db, [r.product_id for r in rows])
     return {
         "channel": "Amazon" if amazon else "eBay",
         "items": [
-            {"product_id": r.product_id, "sku": r.sku, "custom_label": r.custom_label, "title": r.title, "units": int(r.units), "is_kit": bool(r.is_kit),
+            {"product_id": r.product_id, "sku": r.sku, "custom_label": r.custom_label, "title": r.listing_title or r.title, "units": int(r.units), "is_kit": bool(r.is_kit),
              "bin_location": r.bin_location, "thumb": pick_thumb(ebay_thumbs, r.item_id, thumbs.get(r.product_id)), "wh": wh.get(r.product_id)}
             for r in rows
         ],
