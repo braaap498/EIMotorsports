@@ -393,7 +393,7 @@ export default function ProductsPage() {
 
   // "Get label from eBay": copies the custom label of the product's first linked eBay listing that has one onto the product.
   const [labelBusy, setLabelBusy] = useState<number | null>(null);
-  const [labelMsg, setLabelMsg] = useState<{ kind: "success" | "error"; text: string } | null>(null);
+  const [labelMsg, setLabelMsg] = useState<{ id: number; kind: "success" | "error"; text: string } | null>(null);
   async function getLabelFromEbay(p: Row) {
     setLabelBusy(p.id);
     setLabelMsg(null);
@@ -404,11 +404,12 @@ export default function ProductsPage() {
       );
       setData((cur) => (cur ? { ...cur, items: cur.items.map((x) => (x.id === p.id ? { ...x, custom_label_sku: r.custom_label_sku, ebay_listings: 0 } : x)) } : cur));
       setLabelMsg({
+        id: p.id,
         kind: "success",
         text: `${p.sku}: custom label ${r.custom_label_sku} taken from eBay item ${r.from_item} (${r.source}).${r.listing_copies_filled ? ` Also filled in on ${r.listing_copies_filled} eBay listing record${r.listing_copies_filled === 1 ? "" : "s"} that had none.` : ""}`,
       });
     } catch (e) {
-      setLabelMsg({ kind: "error", text: `${p.sku}: ${errMsg(e)}` });
+      setLabelMsg({ id: p.id, kind: "error", text: `${p.sku}: ${errMsg(e)}` });
     } finally {
       setLabelBusy(null);
     }
@@ -730,6 +731,9 @@ export default function ProductsPage() {
                     >
                       {labelBusy === p.id ? "Getting…" : "Get label from eBay"}
                     </button>
+                  )}
+                  {labelMsg?.kind === "error" && labelMsg.id === p.id && (
+                    <div role="alert" className="mt-1 max-w-xs text-xs text-red-700">{labelMsg.text}</div>
                   )}
                 </td>
                 <td className="px-3 py-2 font-medium">
