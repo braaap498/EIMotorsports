@@ -803,6 +803,9 @@ def repo_relink(body: RelinkIn, db: Session = Depends(get_db), user: AuthUser = 
         {"p": row.product_id},
     ).first()
     db.execute(text("update channel_listings set product_id = :p where id = :i"), {"p": body.product_id, "i": body.listing_id})
+    # the listing's saved data row also names a product: move it too, so nothing keeps pointing at the old one
+    if row.item_id:
+        db.execute(text("update ebay_listings set product_id = :p where ebay_item_id = :i"), {"p": body.product_id, "i": row.item_id})
     db.commit()
     _counts_cache.clear()
     log.info("listing %s (item %s, store %s) moved from product %s to product %s by %s",

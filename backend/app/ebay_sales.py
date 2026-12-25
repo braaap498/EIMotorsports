@@ -251,13 +251,13 @@ def _fetch_orders_window(db: Session, store: str, since: datetime, until: dateti
 # --------------------------------------------------------------------------
 def _match_product(db: Session, item_id: str) -> Optional[int]:
     r = db.execute(
-        text("select product_id from ebay_listings where ebay_item_id = :i and product_id is not null limit 1"),
+        text(f"select product_id from channel_listings where {DIGITS} = :i and product_id is not null limit 1"),
         {"i": item_id},
     ).first()
     if r:
         return r.product_id
     r = db.execute(
-        text(f"select product_id from channel_listings where {DIGITS} = :i and product_id is not null limit 1"),
+        text("select product_id from ebay_listings where ebay_item_id = :i and product_id is not null limit 1"),
         {"i": item_id},
     ).first()
     if r:

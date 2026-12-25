@@ -1315,6 +1315,29 @@ def run_mfr_backfill(db: Session = Depends(get_db), user: AuthUser = Depends(cur
     return backfill_mfr_numbers(db)
 
 
+@router.get("/search")  # must stay above /{product_id}
+@needs("products.create")
+def search_kits(q: str = Query("", max_length=100), db: Session = Depends(get_db)):
+    """Kits to copy: products numbered EI-5000000 to EI-7999999 (the kit ranges). Every word typed must be found in the
+    SKU, title, custom label or one of the part numbers."""
+    words = q.split()[:8]
+    if not words:
+        return {"items": []}
+    hay = (
+        "concat_ws(' ', p.sku, p.title, p.custom_label_sku, (select string_agg(concat_ws(' ', k.part_number, k.mfr_number), ' ') "
+        "from product_kit_parts k where k.product_id = p.id))"
+    )
+    conds = " ".join(f"and strpos(lower({hay}), :w{i}) > 0" for i in range(len(words)))
+    rows = db.execute(
+        text(
+            "select p.id, p.sku, p.title, p.custom_label_sku as label from products p "
+            f"where p.sku ~ '^EI-[567][0-9]{{6}}$' {conds} order by p.sku limit 20"
+        ),
+        {f"w{i}": w.lower() for i, w in enumerate(words)},
+    ).all()
+    return {"items": [dict(r._mapping) for r in rows]}
+
+
 @router.get("/{product_id}")
 @needs("products.view", "products.edit_details", "products.create")
 def get_kit(product_id: int, db: Session = Depends(get_db), user: AuthUser = Depends(current_user)):

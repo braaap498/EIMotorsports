@@ -101,6 +101,10 @@ type Flags = {
   show_part_number: boolean;
 };
 
+// The parts of a kit as one comparable string (vendor, part number, quantity), in any order.
+const partList = (parts: { distributor_id: number; part_number: string; quantity: number }[]) =>
+  parts.map((p) => `${p.distributor_id}:${p.part_number}:${p.quantity}`).sort().join("|");
+
 // Turns what is on screen into what the API expects. Used for saving, and once
 // at load time so that saving can send only what the person actually changed.
 function buildPayload(vals: Record<string, string>, flags: Flags): { payload: Record<string, unknown> } | { error: string } {
@@ -260,6 +264,59 @@ export default function ProductForm({ productId }: { productId?: number }) {
       .finally(() => setLoading(false));
   }, [productId]);
 
+  // "Copy product" (kits only): /admin/products/new?copy=<id> starts the New product form from that kit.
+  // Not copied: SKU, custom label, eBay item ID, barcode, stock, photos, fitment, listings, history. Not published.
+  const [copyOf, setCopyOf] = useState<{ sku: string; parts: string } | null>(null);
+  const [copyId, setCopyId] = useState(0);
+  const [kitQ, setKitQ] = useState("");
+  const [kitHits, setKitHits] = useState<{ id: number; sku: string; title: string; label: string | null }[] | null>(null);
+  useEffect(() => {
+    if (!productId) setCopyId(Number(new URLSearchParams(window.location.search).get("copy")) || 0);
+  }, [productId]);
+  useEffect(() => {
+    setKitHits(null);
+    if (productId || !kitQ.trim()) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      api<{ items: { id: number; sku: string; title: string; label: string | null }[] }>(`/kits/search?q=${encodeURIComponent(kitQ.trim())}`)
+        .then((r) => !cancelled && setKitHits(r.items))
+        .catch((e) => !cancelled && setMsg({ kind: "error", text: errMsg(e) }));
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [productId, kitQ]);
+  useEffect(() => {
+    const id = copyId;
+    if (productId || !id) return;
+    setLoading(true);
+    Promise.all([
+      api<Record<string, unknown>>(`/products/${id}`),
+      api<{ parts: (Omit<KitPart, "key"> & { id: number })[] }>(`/kits/${id}`),
+    ])
+      .then(([p, k]) => {
+        const skip = ["custom_label_sku", "manufacturer_part_number", "quantity_on_hand", "reorder_point", "cost", "barcode", "barcode_type"];
+        const next: Record<string, string> = {};
+        [...ALL.map((f) => f.key).filter((key) => !skip.includes(key)), "description", "category_id", "part_manufacturer_id"].forEach((key) => {
+          const v = p[key];
+          if (v != null) next[key] = MONEY_KEYS.includes(key) ? money2(String(v)) : String(v);
+        });
+        setVals(next);
+        setFlags((f) => ({
+          ...f,
+          is_universal: !!p.is_universal,
+          universal_in_vehicle_search: p.universal_in_vehicle_search !== false,
+          fitment_exempt: !!p.fitment_exempt,
+          show_part_number: !!p.show_part_number,
+        }));
+        setKitParts(k.parts.map((x) => ({ ...x, key: `copy-${x.id}` })));
+        setCopyOf({ sku: String(p.sku ?? ""), parts: partList(k.parts) });
+      })
+      .catch((e) => setMsg({ kind: "error", text: `The product could not be copied: ${errMsg(e)}` }))
+      .finally(() => setLoading(false));
+  }, [productId, copyId]);
+
   async function save(e: React.FormEvent) {
     e.preventDefault();
     setMsg(null);
@@ -275,6 +332,15 @@ export default function ProductForm({ productId }: { productId?: number }) {
     const built = buildPayload(vals, flags);
     if ("error" in built) return setMsg({ kind: "error", text: built.error });
     let payload = built.payload;
+    if (copyOf) {
+      if (new Set(kitParts.map((p) => `${p.distributor_id}:${p.part_number}`)).size < 2)
+        return setMsg({ kind: "error", text: "A copied kit has to be a kit too: keep at least two different distributor parts." });
+      if (partList(kitParts) === copyOf.parts)
+        return setMsg({ kind: "error", text: `These are the same parts as ${copyOf.sku}. Change at least one part before saving.` });
+      // cost = what the parts cost, when every part has a cost on file
+      if (mayPrice && kitParts.every((p) => p.unit_cost != null))
+        payload.cost = Number(kitParts.reduce((s, p) => s + Number(p.unit_cost) * (p.quantity || 1), 0).toFixed(2));
+    }
     if (productId && baseline) {
       // Send only what changed, so a field the person can't see or edit (like cost) is never sent back.
       payload = Object.fromEntries(
@@ -328,6 +394,8 @@ export default function ProductForm({ productId }: { productId?: number }) {
                 description: p.description || null,
                 unit_cost: p.unit_cost,
                 quantity: p.quantity,
+                manual_item_id: p.manual_item_id ?? null,
+                manufacturer: p.manufacturer ?? null,
               })),
             }
           : payload;
@@ -536,6 +604,38 @@ export default function ProductForm({ productId }: { productId?: number }) {
           </Link>
         )}
         <h1 className="text-2xl font-semibold">{productId ? "Edit product" : "New product"}</h1>
+        {copyOf && <p className="mt-1 text-sm text-gray-600">Copy of {copyOf.sku}. Change the part, then check the title, description and price. Add photos and fitment after saving.</p>}
+        {!productId && !copyOf && can("products.create") && (
+          <div className="mt-3 max-w-xl">
+            <label className="block text-sm font-medium">
+              Start from an existing kit (optional)
+              <input
+                type="search"
+                className={`${inputCls} mt-1 w-full`}
+                placeholder="EI number, title, custom label or part number"
+                value={kitQ}
+                onChange={(e) => setKitQ(e.target.value)}
+              />
+            </label>
+            {kitHits && (
+              <ul className="mt-1 max-h-72 overflow-y-auto rounded border text-sm">
+                {kitHits.length === 0 && <li className="px-3 py-2 text-gray-500">No kits found.</li>}
+                {kitHits.map((h) => (
+                  <li key={h.id}>
+                    <button type="button" className="block w-full px-3 py-2 text-left hover:bg-gray-100" onClick={() => { setKitQ(""); setCopyId(h.id); }}>
+                      <span className="font-medium">{h.sku}</span> · {h.label} · {h.title}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+        {productId && can("products.create") && /xx/i.test(String(baseline?.custom_label_sku ?? "")) && (
+          <Link href={`/admin/products/new?copy=${productId}`} className={`${btnCls} mt-2 inline-block`}>
+            Copy product
+          </Link>
+        )}
       </div>
       {(maySave || arrows) && (
         <div className="flex min-h-[2.5rem] flex-wrap items-center gap-4">
