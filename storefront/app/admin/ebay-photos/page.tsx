@@ -204,6 +204,29 @@ export default function EbayPhotoImportPage() {
     }
   }
 
+  const [copying, setCopying] = useState(false);
+  const [copyMsg, setCopyMsg] = useState("");
+
+  async function copyToProduct() {
+    setCopyMsg("");
+    setCopying(true);
+    try {
+      const r = await api<{ product_id: number; listings: number; found: number; added: number; look_alikes: number }>(
+        "/ebay-photos/listings-to-product",
+        { method: "POST", body: { number: onlyProduct.trim() } },
+      );
+      setCopyMsg(
+        r.found === 0
+          ? `Product ${r.product_id}: its listings have no saved photos yet. Run "Make each listing’s photos match eBay exactly" first.`
+          : `Product ${r.product_id}: added ${r.added} photo${r.added === 1 ? "" : "s"} from ${r.listings} listing${r.listings === 1 ? "" : "s"}; skipped ${r.look_alikes} look-alike${r.look_alikes === 1 ? "" : "s"}.`,
+      );
+    } catch (e) {
+      setCopyMsg(errMsg(e));
+    } finally {
+      setCopying(false);
+    }
+  }
+
   async function stop() {
     setError("");
     try {
@@ -404,12 +427,16 @@ export default function EbayPhotoImportPage() {
           <button type="button" className={btnCls} disabled={running || starting} onClick={() => void start("listing_originals", true)}>
             Make each listing&rsquo;s photos match eBay exactly
           </button>
+          <button type="button" className={btnCls} disabled={running || copying || !onlyProduct.trim()} onClick={() => void copyToProduct()}>
+            {copying ? "Adding photos…" : "Add listing photos to the product"}
+          </button>
         </div>
         <p className="max-w-3xl text-xs text-gray-500">
           Replaces a listing&rsquo;s saved photos with exactly what eBay has, in eBay&rsquo;s order, so a photo that
           belongs to another listing is taken off and the right one becomes the main photo. Works for ended listings.
           Needs the store connected under Connect eBay. Picture files are not deleted.
         </p>
+        {copyMsg && <p className="max-w-3xl text-sm text-gray-700">{copyMsg}</p>}
         <p className="max-w-3xl text-xs text-gray-500">
           Uses the store name above. Photos are saved to the listing only, not to the product&rsquo;s gallery. If eBay&rsquo;s
           daily limit is reached it pauses; start it again later and it carries on.

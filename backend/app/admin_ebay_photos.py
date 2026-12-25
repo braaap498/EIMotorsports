@@ -1158,6 +1158,71 @@ def product_for_item(item_id: str, db: Session = Depends(get_db)):
     return {"product_id": row.id, "title": row.title, "store": row.store, "listings": row.listings}
 
 
+class ToProductIn(BaseModel):
+    number: str  # product number or eBay item number
+
+
+@router.post("/listings-to-product")
+def listings_to_product(body: ToProductIn, db: Session = Depends(get_db)):
+    """Add the saved photos of every listing under one product to that product's own gallery. Pictures already there
+    (same file, or one that looks the same) are skipped; nothing is removed and the main photo stays."""
+    n = body.number.strip()
+    if not n.isdigit():
+        raise HTTPException(400, "Type a product number or an eBay item number.")
+    if len(n) >= 9:
+        pid = product_for_item(n, db)["product_id"]
+    else:
+        pid = int(n)
+        if db.execute(text("select 1 from products where id = :p"), {"p": pid}).first() is None:
+            raise HTTPException(404, "There is no product with that number.")
+    items = db.execute(
+        text(f"select distinct {_DIG} as item from channel_listings cl where cl.product_id = :p and {_DIG} <> '' order by 1"),
+        {"p": pid},
+    ).scalars().all()
+
+    found: list[dict] = []
+    for item in items:
+        saved = db.execute(text("select photos from ebay_listings where ebay_item_id = :i"), {"i": item}).scalar()
+        found += sorted((e for e in _as_list(saved) if isinstance(e, dict) and e.get("image_key")), key=_sort_no)
+        found += [dict(r) for r in db.execute(
+            text(
+                "select image_key, source_url, storage_path from product_photos "
+                "where product_id is null and image_key is not null and storage_path like :pre order by sort_order"
+            ),
+            {"pre": f"EBAY-{item}/%"},
+        ).mappings()]
+
+    mine = db.execute(text("select image_key, sort_order, is_primary from product_photos where product_id = :p"), {"p": pid}).all()
+    have = {r.image_key for r in mine if r.image_key}
+    prints = _stored_fingerprints(have)
+    order = max((r.sort_order or 0 for r in mine), default=-1) + 1
+    has_main = any(r.is_primary for r in mine)
+    added = skipped = 0
+    for e in found:
+        key = e["image_key"]
+        if key in have:
+            continue
+        have.add(key)
+        look = _stored_fingerprints({key})
+        if look and any(_looks_same(look[0], x) for x in prints):
+            skipped += 1
+            continue
+        prints += look
+        db.execute(
+            text(
+                "insert into product_photos (product_id, image_key, source_url, storage_path, is_primary, sort_order) "
+                "values (:p, :k, :u, :sp, :pr, :o)"
+            ),
+            {"p": pid, "k": key, "u": e.get("source_url"), "sp": e.get("storage_path") or photo_store.full_path(key),
+             "pr": not has_main, "o": order},
+        )
+        has_main = True
+        order += 1
+        added += 1
+    db.commit()
+    return {"product_id": pid, "listings": len(items), "found": len(found), "added": added, "look_alikes": skipped}
+
+
 # ------------------------------------------------------- custom labels (CSV)
 class LabelsIn(BaseModel):
     csv: str
