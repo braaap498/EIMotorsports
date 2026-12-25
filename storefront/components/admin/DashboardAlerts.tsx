@@ -95,8 +95,8 @@ export default function DashboardAlerts() {
         return (
           <div key={a.id} className={`w-full rounded border ${st.box}`}>
             <div className="flex flex-wrap items-center gap-3 px-4 py-3">
-              <span className={`rounded px-2 py-0.5 text-xs font-bold uppercase ${st.tag}`}>
-                <span aria-hidden="true">{st.icon} </span>
+              <span className={`inline-flex w-24 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded py-0.5 text-xs font-bold uppercase ${st.tag}`}>
+                <span aria-hidden="true">{st.icon}</span>
                 {st.label}
               </span>
               <div className="min-w-0 flex-1">
