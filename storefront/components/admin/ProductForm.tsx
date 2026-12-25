@@ -603,7 +603,14 @@ export default function ProductForm({ productId }: { productId?: number }) {
             ← Back to Products
           </Link>
         )}
-        <h1 className="text-2xl font-semibold">{productId ? "Edit product" : "New product"}</h1>
+        <div className="flex items-center justify-between">
+          <h1 className="text-2xl font-semibold">{productId ? "Edit product" : "New product"}</h1>
+          {productId && can("products.create") && /xx/i.test(String(baseline?.custom_label_sku ?? "")) && (
+            <Link href={`/admin/products/new?copy=${productId}`} className="rounded bg-black px-4 py-2 text-sm font-semibold text-white">
+              Copy product
+            </Link>
+          )}
+        </div>
         {copyOf && <p className="mt-1 text-sm text-gray-600">Copy of {copyOf.sku}. Change the part, then check the title, description and price. Add photos and fitment after saving.</p>}
         {!productId && !copyOf && can("products.create") && (
           <div className="mt-3 max-w-xl">
@@ -630,11 +637,6 @@ export default function ProductForm({ productId }: { productId?: number }) {
               </ul>
             )}
           </div>
-        )}
-        {productId && can("products.create") && /xx/i.test(String(baseline?.custom_label_sku ?? "")) && (
-          <Link href={`/admin/products/new?copy=${productId}`} className={`${btnCls} mt-2 inline-block`}>
-            Copy product
-          </Link>
         )}
       </div>
       {(maySave || arrows) && (
