@@ -344,6 +344,17 @@ def _return_sku(db: Session, sid: int, snap_products: dict[int, dict]) -> None:
 # --------------------------------------------------------------------------
 # 1. search
 # --------------------------------------------------------------------------
+# Products with a linked eBay listing whose label is exactly :label (Active listings, Inventory or the listing's own details).
+_LISTING_LABEL_SQL = """
+    select cl.product_id from channel_listings cl
+    join (select cast(item_id as text) as item, custom_label_sku as label from ebay_report_rows
+          union all select cast(item_number as text), cast(custom_label_sku as text) from ebay_label_import
+          union all select cast(item_id as text), custom_label_sku from ebay_api_details) el
+      on el.item = regexp_replace(cast(cl.external_id as text), '[^0-9]', '', 'g')
+    where upper(btrim(el.label)) = cast(:label as text)
+"""
+
+
 @router.get("/search")
 def search(
     q: str = Query(..., min_length=2),
@@ -371,6 +382,12 @@ def search(
             f"(p.title ilike cast(:w{i} as text) or p.ebay_item_id ilike cast(:w{i} as text) or p.custom_label_sku ilike cast(:w{i} as text) or p.sku ilike cast(:w{i} as text))"
             for i in range(len(words))
         )
+    # A product with no label of its own still counts when one of its linked eBay listings carries the label that was typed
+    # (only one product can hold a label, so its duplicates are blank until they are merged).
+    term = q.strip()
+    if len(term.split()) == 1:
+        params["label"] = term.upper()
+        where = f"(({where}) or (btrim(coalesce(p.custom_label_sku, '')) = '' and p.id in ({_LISTING_LABEL_SQL})))"
     total = db.execute(text(f"select count(*) from products p where {where}"), params).scalar()
     rows = db.execute(
         text(
