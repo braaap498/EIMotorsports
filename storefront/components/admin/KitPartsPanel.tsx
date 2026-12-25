@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, errMsg } from "../../lib/adminApi";
 import { Notice, btnCls, btn2Cls, inputCls } from "./ui";
 
@@ -198,6 +198,11 @@ export default function KitPartsPanel({
   // the parts as last saved, so Cancel changes can put them back
   const [savedParts, setSavedParts] = useState<KitPart[]>([]);
 
+  // "Replace" on a piece: the next part picked takes that piece's place
+  const [replaceKey, setReplaceKey] = useState<string | null>(null);
+  const replacing = parts.find((p) => p.key === replaceKey);
+  const pickerRef = useRef<HTMLDivElement>(null);
+
   const vendor = vendors.find((v) => v.id === vendorId);
   const PAGE = 30;
 
@@ -318,18 +323,31 @@ export default function KitPartsPanel({
     setAddQty({});
   }
 
+  function startReplace(p: KitPart) {
+    setReplaceKey(p.key);
+    clearSearch();
+    setMsg(null);
+    pickerRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  // a new piece goes at the end, or where the piece being replaced was
+  function place(piece: KitPart) {
+    edit(replacing ? parts.map((p) => (p === replacing ? piece : p)) : [...parts, piece]);
+    setReplaceKey(null);
+  }
+
   function addFromCatalog(it: CatItem) {
     if (!vendorId) return;
     const qty = Math.max(1, Math.min(1000, Number(addQty[it.id] || 1) || 1));
-    const existing = parts.find((p) => p.supplier_item_id === it.id);
+    const existing = parts.find((p) => p !== replacing && p.supplier_item_id === it.id);
     if (existing) {
-      edit(parts.map((p) => (p === existing ? { ...p, quantity: Math.min(1000, p.quantity + qty) } : p)));
+      edit(parts.filter((p) => p !== replacing).map((p) => (p === existing ? { ...p, quantity: Math.min(1000, p.quantity + qty) } : p)));
+      setReplaceKey(null);
       clearSearch();
       setMsg({ kind: "success", text: `${it.sku} was already in the list, so its quantity went up by ${qty}. Click Save distributor parts to keep it.` });
       return;
     }
-    edit([
-      ...parts,
+    place(
       {
         key: newKey(),
         distributor_id: Number(vendorId),
@@ -343,7 +361,7 @@ export default function KitPartsPanel({
         unit_cost: it.dealer_cost ?? null,
         quantity: qty,
       },
-    ]);
+    );
     clearSearch();
     setMsg({ kind: "success", text: `Added ${it.sku}. Click Save distributor parts to keep it.` });
   }
@@ -351,6 +369,7 @@ export default function KitPartsPanel({
   function cancelChanges() {
     onChange(savedParts);
     setDirty(false);
+    setReplaceKey(null);
     clearSearch();
     setMan({ part_number: "", mfr_number: "", manufacturer: "", same: false, description: "", unit_cost: "", quantity: "1" });
     setMsg(null);
@@ -360,8 +379,7 @@ export default function KitPartsPanel({
   function addSaved(it: SavedPart) {
     const qty = Math.max(1, Math.min(1000, Number(savedQty[it.id] || 1) || 1));
     if (!vendorId) return setMsg({ kind: "error", text: "Pick the vendor first." });
-    edit([
-      ...parts,
+    place(
       {
         key: newKey(),
         distributor_id: Number(vendorId),
@@ -375,7 +393,7 @@ export default function KitPartsPanel({
         unit_cost: it.unit_cost,
         quantity: qty,
       },
-    ]);
+    );
     setSavedQty({});
     setMsg(null);
   }
@@ -399,8 +417,7 @@ export default function KitPartsPanel({
     if (!man.part_number.trim()) return setMsg({ kind: "error", text: "Type the vendor's part number." });
     const cost = man.unit_cost.trim() === "" ? null : Number(man.unit_cost);
     if (cost !== null && Number.isNaN(cost)) return setMsg({ kind: "error", text: "Cost must be a number." });
-    edit([
-      ...parts,
+    place(
       {
         key: newKey(),
         distributor_id: Number(vendorId),
@@ -413,7 +430,7 @@ export default function KitPartsPanel({
         unit_cost: cost,
         quantity: Math.max(1, Math.min(1000, Number(man.quantity) || 1)),
       },
-    ]);
+    );
     setMan({ part_number: "", mfr_number: "", manufacturer: "", same: false, description: "", unit_cost: "", quantity: "1" });
     setMsg(null);
   }
@@ -593,6 +610,7 @@ export default function KitPartsPanel({
                   <div className="flex items-center gap-1 text-xs">
                     <button type="button" className="px-1" disabled={disabled || i === 0} onClick={() => move(i, -1)} aria-label="Move up">↑</button>
                     <button type="button" className="px-1" disabled={disabled || i === parts.length - 1} onClick={() => move(i, 1)} aria-label="Move down">↓</button>
+                    <button type="button" className="px-1 text-red-700 underline" disabled={disabled} onClick={() => startReplace(p)}>Replace</button>
                     <button type="button" className="px-1 text-red-700 underline" disabled={disabled} onClick={() => edit(parts.filter((x) => x !== p))}>Remove</button>
                   </div>
                 </div>
@@ -629,7 +647,13 @@ export default function KitPartsPanel({
 
       {/* adding pieces */}
       {!disabled && (
-        <div className="space-y-3 rounded border border-gray-200 p-3">
+        <div ref={pickerRef} className="space-y-3 rounded border border-gray-200 p-3">
+          {replacing && (
+            <p className="rounded bg-amber-50 p-2 text-sm text-amber-900">
+              Replacing <span className="font-mono font-semibold">{replacing.part_number}</span>: pick the vendor and the new part below.
+              <button type="button" className="ml-3 underline" onClick={() => setReplaceKey(null)}>Cancel replace</button>
+            </p>
+          )}
           <div className="flex flex-wrap items-end gap-3">
             <label className="text-xs">
               Vendor
