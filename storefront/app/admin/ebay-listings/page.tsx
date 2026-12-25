@@ -35,6 +35,7 @@ type RepoItem = {
   listing_id: number;
   title: string;
   custom_label: string | null;
+  label_missing?: boolean; // eBay has no label; custom_label then shows the product's
   product_label?: string | null; // the custom label of the product this listing points at
   price: number | null;
   currency: string;
@@ -893,7 +894,7 @@ function EbayLiveListingsInner() {
       const good = new Set(s.results.filter((x) => x.status === "updated" || x.status === "already_current").map((x) => x.item_id.replace(/[^0-9]/g, "")));
       const bad = s.results.filter((x) => x.status === "error" || x.status === "not_sent" || x.status === "skipped");
       setRepo((cur) =>
-        cur ? { ...cur, items: cur.items.map((x) => (good.has(x.item_id) ? { ...x, custom_label: s.cls } : x)) } : cur,
+        cur ? { ...cur, items: cur.items.map((x) => (good.has(x.item_id) ? { ...x, custom_label: s.cls, label_missing: false } : x)) } : cur,
       );
       setActMsg({
         kind: bad.length ? "error" : "success",
@@ -916,7 +917,7 @@ function EbayLiveListingsInner() {
   // changes eBay and goes to every listing linked to that product, not just this row.
   async function fixRowLabel(it: RepoItem) {
     if (!it.product_label) return;
-    if (!window.confirm(`Change the custom label on eBay from ${it.custom_label ?? "(none)"} to ${it.product_label}?\n\nThis goes to every eBay listing linked to ${it.sku ?? `product ${it.product_id}`}.`)) return;
+    if (!window.confirm(`Change the custom label on eBay from ${it.label_missing ? "(none)" : it.custom_label ?? "(none)"} to ${it.product_label}?\n\nThis goes to every eBay listing linked to ${it.sku ?? `product ${it.product_id}`}.`)) return;
     await sendLabelFor(it.product_id);
   }
 
@@ -1609,12 +1610,13 @@ function EbayLiveListingsInner() {
                               <Badge tone="amber">Unsent edits</Badge>
                             </span>
                           )}
-                          {it.product_label && it.custom_label && it.product_label.trim().toLowerCase() !== it.custom_label.trim().toLowerCase() && (
+                          {it.label_missing && <span className="ml-2 text-xs text-amber-800">No label on eBay</span>}
+                          {it.product_label && (it.label_missing || (it.custom_label && it.product_label.trim().toLowerCase() !== it.custom_label.trim().toLowerCase())) && (
                             <button
                               type="button"
                               className="ml-2 rounded border border-amber-400 bg-amber-50 px-2 py-0.5 text-xs text-amber-900 hover:bg-amber-100 disabled:opacity-50"
                               disabled={relinkBusy}
-                              title={`eBay has ${it.custom_label}; the product has ${it.product_label}. Send the product's label to eBay.`}
+                              title={`eBay has ${it.label_missing ? "no label" : it.custom_label}; the product has ${it.product_label}. Send the product's label to eBay.`}
                               onClick={() => void fixRowLabel(it)}
                             >
                               Update eBay label

@@ -543,7 +543,9 @@ def repo_listings(
         rows = db.execute(
             text(
                 f"""
-                select {_DIGITS} as item_id, cl.id as listing_id, cl.store, cl.status, cl.api_type,
+                select (lr.item_id is not null or la.item_id is not null)
+                         and coalesce(nullif(btrim(lr.custom_label_sku), ''), nullif(btrim(la.custom_label_sku), '')) is null as label_missing,
+                       {_DIGITS} as item_id, cl.id as listing_id, cl.store, cl.status, cl.api_type,
                        coalesce(cl.pieces_per_sale, 1) as pieces_per_sale,
                        p.id as product_id, p.sku_display as sku, p.custom_label_sku as product_label, {_L_TITLE} as title, {_L_LABEL} as custom_label_sku,
                        {_L_PRICE} as list_price, p.quantity_on_hand,
@@ -596,6 +598,7 @@ def repo_listings(
                 "listing_id": d["listing_id"],
                 "title": d["title"] or "(no title)",
                 "custom_label": d["custom_label_sku"],
+                "label_missing": bool(d["label_missing"]),  # eBay has none; custom_label is then the product's
                 "product_label": d["product_label"],
                 "price": float(d["list_price"]) if d["list_price"] is not None else None,
                 "currency": "USD",
@@ -863,6 +866,7 @@ def _live_item_ids(db: Session, store: str) -> set:
     from app.ebay_edit import NS, _failed, _first_message, _trading
 
     ids: set = set()
+    labels: dict = {}  # item number -> the custom label eBay has for it right now
     page, pages = 1, 1
     while page <= pages:
         root = _trading(
@@ -884,10 +888,28 @@ def _live_item_ids(db: Session, store: str) -> set:
             v = (it.findtext(f"{NS}ItemID") or "").strip()
             if v.isdigit():
                 ids.add(v)
+                sku = (it.findtext(f"{NS}SKU") or "").strip()
+                if sku and it.find(f"{NS}Variations") is None:
+                    labels[v] = sku
         _sync_beat(store, message=f"Reading eBay's live listings… page {page} of {pages}", active_found=len(ids))
         page += 1
         time.sleep(0.2)
+    _save_live_labels(store, labels)
     return ids
+
+
+def _save_live_labels(store: str, labels: dict) -> None:
+    """Refresh the saved copies of the custom labels (what the Listings page and the Dashboard messages read) from
+    eBay's live list. Only updates rows already saved. Never stops the status check."""
+    if not labels:
+        return
+    rows = [{"i": i, "c": c} for i, c in labels.items()]
+    try:
+        with get_engine().begin() as c:
+            for tbl in ("ebay_report_rows", "ebay_api_details"):
+                c.execute(text(f"update {tbl} set custom_label_sku = :c where item_id = :i and custom_label_sku is distinct from :c"), rows)
+    except Exception:
+        log.warning("could not refresh the saved custom labels for %s", store, exc_info=True)
 
 
 def _item_status(db: Session, store: str, item: str) -> Optional[str]:
