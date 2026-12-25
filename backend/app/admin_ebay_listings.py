@@ -416,6 +416,11 @@ def _repo_scope(db: Session, store, all_stores: bool, status: str, q: str, param
         where.append(f"not ({_ACTIVE})")
     elif status == "draft":
         where.append(draft_sql)
+    elif status == "relist":  # the Dashboard's "ended but in stock" listings
+        from app.dashboard_alerts import ended_in_stock_listing_ids
+
+        where.append("cl.id = any(cast(:relist as bigint[]))")
+        params["relist"] = ended_in_stock_listing_ids(db)
     elif status != "all":
         where.append("lower(coalesce(nullif(btrim(cl.status), ''), '(none)')) = :stv")
         params["stv"] = status.strip().lower()
@@ -484,7 +489,7 @@ def repo_counts(
     agg = _store_numbers(db, "*all*" if all_stores else who["store"].lower(), base, params, draft_sql)
     out = _counts_payload(agg)
     c = out["counts"]
-    if not words:  # no search words: the matching total is already known from the store-wide numbers
+    if not words and status != "relist":  # no search words: the matching total is already known from the store-wide numbers
         if status == "all":
             total = c["all"]
         elif status == "active":

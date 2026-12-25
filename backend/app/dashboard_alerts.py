@@ -415,7 +415,12 @@ def _label_blank(db: Session) -> Optional[dict]:
     )
 
 
-def _ended_in_stock(db: Session) -> Optional[dict]:
+def ended_in_stock_listing_ids(db: Session) -> list[int]:
+    """Every ended listing the "ended but in stock" message counts, for the Listings page's matching filter."""
+    return [i for r in _ended_in_stock_rows(db, None) for i in (r.listing_ids or [])]
+
+
+def _ended_in_stock_rows(db: Session, limit: Optional[int]) -> list:
     def stock(si: str) -> str:
         return (
             f"(case when {si}.supplier = '{SUPPLIER}' then coalesce({si}.qty_indiana, 0) + coalesce({si}.qty_nevada, 0) "
@@ -466,6 +471,7 @@ def _ended_in_stock(db: Session) -> Optional[dict]:
             "  bool_or(pl.own < pl.need) as uses_alt,"
             "  bool_or(pl.shelf) as uses_shelf,"
             f"  (select string_agg(distinct {digits}, ', ') {ended}) as item_ids,"
+            f"  (select array_agg(cl.id) {ended}) as listing_ids,"
             f"  (select min({digits}) {ended}) as first_item,"
             f"  (select string_agg(distinct cl.store, ', ') {ended}) as stores,"
             f"  (select count(*) from channel_listings cl where cl.product_id = c.id and {_ACTIVE_LISTING}) as live,"
@@ -475,10 +481,15 @@ def _ended_in_stock(db: Session) -> Optional[dict]:
             " from cand c join pl on pl.product_id = c.id"
             " group by c.id, c.sku, c.title"
             " having min(floor(cast(pl.own + pl.alt as numeric) / pl.need)) >= 1"
-            " order by c.sku nulls last, c.title, c.id limit 500"
+            " order by c.sku nulls last, c.title, c.id limit :lim"
         ),
-        {"rep": rep},
+        {"rep": rep, "lim": limit},
     ).all()
+    return rows
+
+
+def _ended_in_stock(db: Session) -> Optional[dict]:
+    rows = _ended_in_stock_rows(db, 500)
     if not rows:
         return None
     items = []
@@ -501,7 +512,7 @@ def _ended_in_stock(db: Session) -> Optional[dict]:
         f"{ln} ended eBay listing{'s' if ln != 1 else ''} not yet relisted that the distributor has in stock ({n} product{'s' if n != 1 else ''})",
         "The count is ended listings, listed under their products. These products have ended listings that have not been brought back (no active listing of the same product with the same title in that store), and the distributor shows enough of every part (or an approved alternative does; a part the distributor does not track, such as a manual part, counts our own stock instead). "
         "Worth relisting or reviving one. The count is the distributor's raw stock, before the safety margin.",
-        "/admin/ebay-listings", items,
+        "/admin/ebay-listings?status=relist", items,
     )
 
 

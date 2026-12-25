@@ -122,6 +122,7 @@ function EbayLiveListingsInner() {
   const sp = useSearchParams();
   const spQ = (sp.get("q") ?? "").trim();
   const spFocus = sp.get("focus") ?? "";
+  const spStatus = sp.get("status") === "relist" ? "relist" : ""; // the Dashboard message's Open button
   const spEnded = (sp.get("ended") ?? "").trim();
   const [stores, setStores] = useState<Store[]>([]);
   const [store, setStore] = useState("");
@@ -254,7 +255,7 @@ function EbayLiveListingsInner() {
   useEffect(() => {
     if (stores.length === 0) return;
     // Runs on the first load and again whenever the address (search / highlight) changes, so a second click from the Dashboard works too.
-    const key = `${spQ}|${spFocus}|${spEnded}`;
+    const key = `${spQ}|${spFocus}|${spEnded}|${spStatus}`;
     if (restored.current && appliedKey.current === key) return;
     restored.current = true;
     appliedKey.current = key;
@@ -265,7 +266,13 @@ function EbayLiveListingsInner() {
     const urlQ = spQ;
     setFocusItems(spFocus.split(",").map((v) => v.replace(/[^0-9]/g, "")).filter(Boolean));
     setEndedSku(spEnded);
-    if (urlQ) {
+    if (spStatus) {
+      setStore(ALL);
+      setQ("");
+      setSort("title");
+      setStatusF(spStatus);
+      void loadRepo(0, { store: ALL, q: "", sort: "title", statusF: spStatus });
+    } else if (urlQ) {
       // From the "ended but in stock" message the non-active listings come first, so the highlighted ones are on the first page.
       const sortV = spEnded ? "status:desc" : "newest";
       setStore(ALL);
@@ -285,7 +292,7 @@ function EbayLiveListingsInner() {
       void loadRepo(0, { store: first, q: "", sort: "newest", statusF: "all" });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stores, spQ, spFocus, spEnded]);
+  }, [stores, spQ, spFocus, spEnded, spStatus]);
 
   // Opened from a Dashboard message: bring the highlighted listing into view once it is on the page.
   useEffect(() => {
@@ -1124,13 +1131,14 @@ function EbayLiveListingsInner() {
             }}
           >
             <option value="all">All{repo?.counts ? ` (${repo.counts.all})` : ""}</option>
+            <option value="relist">Ended, in stock (not relisted)</option>
             {(() => {
               // The usual eBay statuses are always offered (with 0 when none are on file), followed by any other
               // status found on the store's listings.
               const found = repo?.statuses ?? [];
               const usual = ["active", "ended", "draft"];
               const names = [...usual, ...found.map((x) => x.status).filter((n) => !usual.includes(n))];
-              if (statusF !== "all" && !names.includes(statusF)) names.push(statusF);
+              if (statusF !== "all" && statusF !== "relist" && !names.includes(statusF)) names.push(statusF);
               return names.map((n) => (
                 <option key={n} value={n}>
                   {n.charAt(0).toUpperCase() + n.slice(1)} ({found.find((x) => x.status === n)?.count ?? 0})
@@ -1157,7 +1165,7 @@ function EbayLiveListingsInner() {
                 setStore(back);
                 setSort("newest");
                 setStatusF("all");
-                appliedKey.current = "||";
+                appliedKey.current = "|||";
                 router.replace("/admin/ebay-listings", { scroll: false });
                 void loadRepo(0, { store: back, q: "", sort: "newest", statusF: "all" });
                 return;
@@ -1501,7 +1509,7 @@ function EbayLiveListingsInner() {
                     const canEdit = rowStore?.authorized;
                     const editHref = `/admin/ebay-edit?store=${encodeURIComponent(it.store)}&item=${it.item_id}`;
                     const isFocus = (x: RepoItem) => focusItems.includes(x.item_id) || (endedSku !== "" && !x.active && !x.replaced && (x.sku ?? "").toLowerCase() === endedSku.toLowerCase());
-                    const focused = isFocus(it);
+                    const focused = isFocus(it) || (statusF === "relist" && !it.active);
                     const firstFocused = focused && repo.items.find(isFocus)?.listing_id === it.listing_id;
                     return (
                       <ClickRow key={it.listing_id} className={focused ? "align-top !bg-amber-100" : "align-top"} href={canEdit ? editHref : undefined}>
