@@ -36,6 +36,7 @@ const NAV: { href: string; label: string; exact?: boolean; any?: string[]; match
   { href: "/admin/users", label: "Team" },
   { href: "/admin/about", label: "About page" },
   { href: "/admin/help", label: "Help pages" },
+  { href: "/admin/settings", label: "Settings" },
 ];
 
 type Tab = { href: string; label: string; match?: string[] };

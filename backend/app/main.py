@@ -82,6 +82,7 @@ from app.seo import router as seo_router
 from app.fitment_research import router as fitment_research_router
 from app.help_pages import admin_router as admin_help_router
 from app.help_pages import store_router as store_help_router
+from app.admin_settings import admin_router as admin_settings_router
 from app.quickbooks import admin_router as admin_quickbooks_router
 from app.quickbooks import soap_router as qbwc_router
 from app.reviews import admin_router as admin_reviews_router
@@ -187,6 +188,7 @@ admin_router.include_router(admin_users_router)
 admin_router.include_router(admin_about_router)
 admin_router.include_router(admin_reviews_router)
 admin_router.include_router(admin_help_router)
+admin_router.include_router(admin_settings_router)
 admin_router.include_router(autodist_router)
 admin_router.include_router(rmatv_router)
 admin_router.include_router(fitment_research_router)

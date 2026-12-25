@@ -138,6 +138,13 @@ export default function ProductsPage() {
   const [cats, setCats] = useState<Cat[]>([]);
   const [error, setError] = useState("");
   const [ready, setReady] = useState(false);
+  const [showSkuAssign, setShowSkuAssign] = useState(false); // Settings page toggle, off unless turned on
+  useEffect(() => {
+    if (!isAdmin) return;
+    api<{ show_sku_assign: boolean }>("/settings")
+      .then((s) => setShowSkuAssign(s.show_sku_assign))
+      .catch(() => setShowSkuAssign(false));
+  }, [isAdmin]);
 
   // bulk change
   const [sel, setSel] = useState<Set<number>>(new Set());
@@ -420,7 +427,7 @@ export default function ProductsPage() {
           </Link>
         )}
       </div>
-      <SkuAssignPanel /> {/* one-time SKU renumber; remove when done */}
+      {showSkuAssign && <SkuAssignPanel />} {/* one-time SKU renumber; turned on in Settings */}
       {error && <Notice kind="error">{error}</Notice>}
       {labelMsg && <Notice kind={labelMsg.kind}>{labelMsg.text}</Notice>}
 
