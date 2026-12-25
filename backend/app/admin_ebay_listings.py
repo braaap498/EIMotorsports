@@ -545,6 +545,7 @@ def repo_listings(
                 f"""
                 select (lr.item_id is not null or la.item_id is not null)
                          and coalesce(nullif(btrim(lr.custom_label_sku), ''), nullif(btrim(la.custom_label_sku), '')) is null as label_missing,
+                       (lr.item_id is null and la.item_id is null) as label_unread,
                        {_DIGITS} as item_id, cl.id as listing_id, cl.store, cl.status, cl.api_type,
                        coalesce(cl.pieces_per_sale, 1) as pieces_per_sale,
                        p.id as product_id, p.sku_display as sku, p.custom_label_sku as product_label, {_L_TITLE} as title, {_L_LABEL} as custom_label_sku,
@@ -599,6 +600,7 @@ def repo_listings(
                 "title": d["title"] or "(no title)",
                 "custom_label": d["custom_label_sku"],
                 "label_missing": bool(d["label_missing"]),  # eBay has none; custom_label is then the product's
+                "label_unread": bool(d["label_unread"]),  # nothing saved from eBay yet; custom_label is the product's
                 "product_label": d["product_label"],
                 "price": float(d["list_price"]) if d["list_price"] is not None else None,
                 "currency": "USD",

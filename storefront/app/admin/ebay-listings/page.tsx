@@ -35,7 +35,8 @@ type RepoItem = {
   listing_id: number;
   title: string;
   custom_label: string | null;
-  label_missing?: boolean; // eBay has no label; custom_label then shows the product's
+  label_missing?: boolean; // eBay has no label; custom_label then holds the product's (not shown)
+  label_unread?: boolean; // nothing saved from eBay yet; custom_label holds the product's
   product_label?: string | null; // the custom label of the product this listing points at
   price: number | null;
   currency: string;
@@ -894,7 +895,7 @@ function EbayLiveListingsInner() {
       const good = new Set(s.results.filter((x) => x.status === "updated" || x.status === "already_current").map((x) => x.item_id.replace(/[^0-9]/g, "")));
       const bad = s.results.filter((x) => x.status === "error" || x.status === "not_sent" || x.status === "skipped");
       setRepo((cur) =>
-        cur ? { ...cur, items: cur.items.map((x) => (good.has(x.item_id) ? { ...x, custom_label: s.cls, label_missing: false } : x)) } : cur,
+        cur ? { ...cur, items: cur.items.map((x) => (good.has(x.item_id) ? { ...x, custom_label: s.cls, label_missing: false, label_unread: false } : x)) } : cur,
       );
       setActMsg({
         kind: bad.length ? "error" : "success",
@@ -1579,7 +1580,17 @@ function EbayLiveListingsInner() {
                           </div>
                         </td>
                         <td className="whitespace-nowrap px-2 py-2">{rowStore?.display_name || it.store}</td>
-                        <td className="whitespace-nowrap px-2 py-2">{it.custom_label ?? "—"}</td>
+                        <td className="whitespace-nowrap px-2 py-2">
+                          {it.label_missing ? (
+                            <span className="text-xs text-amber-800">— No label on eBay</span>
+                          ) : it.label_unread && it.custom_label ? (
+                            <span className="text-gray-400" title="The product's label. This listing's label has not been read from eBay.">
+                              {it.custom_label} <span className="text-xs">(product)</span>
+                            </span>
+                          ) : (
+                            it.custom_label ?? "—"
+                          )}
+                        </td>
                         <td className="whitespace-nowrap px-2 py-2">{money(it.price, it.currency)}</td>
                         <td className="whitespace-nowrap px-2 py-2">
                           {it.quantity ?? "—"}
@@ -1610,7 +1621,6 @@ function EbayLiveListingsInner() {
                               <Badge tone="amber">Unsent edits</Badge>
                             </span>
                           )}
-                          {it.label_missing && <span className="ml-2 text-xs text-amber-800">No label on eBay</span>}
                           {it.product_label && (it.label_missing || (it.custom_label && it.product_label.trim().toLowerCase() !== it.custom_label.trim().toLowerCase())) && (
                             <button
                               type="button"
