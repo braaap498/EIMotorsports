@@ -366,13 +366,18 @@ _LABEL_ROWS = """
 """ % _ACTIVE_LISTING
 
 
+_DIFFERS = "x.llabel is not null and nullif(btrim(x.plabel), '') is not null and lower(x.llabel) <> lower(btrim(x.plabel))"
+_BLANK = "x.has_copy and x.llabel is null"
+
+
+def label_listing_ids(db: Session, blank: bool) -> list[int]:
+    """Every listing a custom label message counts (no 500 cap), for the Listings page's matching filter."""
+    sql = _LABEL_ROWS.replace(" limit 500", "") % (_BLANK if blank else _DIFFERS)
+    return [r.listing_id for r in db.execute(text(sql)).all()]
+
+
 def _label_differs(db: Session) -> Optional[dict]:
-    rows = db.execute(
-        text(
-            _LABEL_ROWS
-            % "x.llabel is not null and nullif(btrim(x.plabel), '') is not null and lower(x.llabel) <> lower(btrim(x.plabel))"
-        )
-    ).all()
+    rows = db.execute(text(_LABEL_ROWS % _DIFFERS)).all()
     if not rows:
         return None
     items = [
@@ -389,12 +394,12 @@ def _label_differs(db: Session) -> Optional[dict]:
         f"{n} eBay listing{'s' if n != 1 else ''} with a custom label that differs from {'their' if n != 1 else 'its'} product",
         "Orders still match by item number, but the next label push from the product page will overwrite the eBay label on every listing under that product. "
         "On eBay Listings, use Update eBay label if the product's label is the right one, or fix the product if eBay's is.",
-        "/admin/ebay-listings", items,
+        "/admin/ebay-listings?status=labeldiff", items,
     )
 
 
 def _label_blank(db: Session) -> Optional[dict]:
-    rows = db.execute(text(_LABEL_ROWS % "x.has_copy and x.llabel is null")).all()
+    rows = db.execute(text(_LABEL_ROWS % _BLANK)).all()
     if not rows:
         return None
     items = [
@@ -411,7 +416,7 @@ def _label_blank(db: Session) -> Optional[dict]:
         "label_blank", "notice",
         f"{n} active eBay listing{'s' if n != 1 else ''} without a custom label",
         "Their orders still match the product by item number, but the order lines and eBay's reports will show no label for them.",
-        "/admin/ebay-listings", items,
+        "/admin/ebay-listings?status=labelblank", items,
     )
 
 

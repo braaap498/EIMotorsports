@@ -116,13 +116,20 @@ function money(v: string | number | null | undefined, cur?: string | null) {
 
 /* ------------------------------------------------------------------- page */
 
+// Filters behind the Open buttons on the Dashboard messages (the API picks the listings).
+const MESSAGE_FILTERS: Record<string, string> = {
+  relist: "Ended, in stock (not relisted)",
+  labeldiff: "Custom label differs from product",
+  labelblank: "No custom label",
+};
+
 function EbayLiveListingsInner() {
   const router = useRouter();
   // The address is read through Next (not window.location), which is always current right after a click from the Dashboard.
   const sp = useSearchParams();
   const spQ = (sp.get("q") ?? "").trim();
   const spFocus = sp.get("focus") ?? "";
-  const spStatus = sp.get("status") === "relist" ? "relist" : ""; // the Dashboard message's Open button
+  const spStatus = Object.keys(MESSAGE_FILTERS).find((k) => k === sp.get("status")) ?? ""; // a Dashboard message's Open button
   const spEnded = (sp.get("ended") ?? "").trim();
   const [stores, setStores] = useState<Store[]>([]);
   const [store, setStore] = useState("");
@@ -1131,14 +1138,18 @@ function EbayLiveListingsInner() {
             }}
           >
             <option value="all">All{repo?.counts ? ` (${repo.counts.all})` : ""}</option>
-            <option value="relist">Ended, in stock (not relisted)</option>
+            {Object.entries(MESSAGE_FILTERS).map(([v, label]) => (
+              <option key={v} value={v}>
+                {label}
+              </option>
+            ))}
             {(() => {
               // The usual eBay statuses are always offered (with 0 when none are on file), followed by any other
               // status found on the store's listings.
               const found = repo?.statuses ?? [];
               const usual = ["active", "ended", "draft"];
               const names = [...usual, ...found.map((x) => x.status).filter((n) => !usual.includes(n))];
-              if (statusF !== "all" && statusF !== "relist" && !names.includes(statusF)) names.push(statusF);
+              if (statusF !== "all" && !(statusF in MESSAGE_FILTERS) && !names.includes(statusF)) names.push(statusF);
               return names.map((n) => (
                 <option key={n} value={n}>
                   {n.charAt(0).toUpperCase() + n.slice(1)} ({found.find((x) => x.status === n)?.count ?? 0})
@@ -1509,7 +1520,7 @@ function EbayLiveListingsInner() {
                     const canEdit = rowStore?.authorized;
                     const editHref = `/admin/ebay-edit?store=${encodeURIComponent(it.store)}&item=${it.item_id}`;
                     const isFocus = (x: RepoItem) => focusItems.includes(x.item_id) || (endedSku !== "" && !x.active && !x.replaced && (x.sku ?? "").toLowerCase() === endedSku.toLowerCase());
-                    const focused = isFocus(it) || (statusF === "relist" && !it.active);
+                    const focused = isFocus(it) || (statusF in MESSAGE_FILTERS && !(statusF === "relist" && it.active));
                     const firstFocused = focused && repo.items.find(isFocus)?.listing_id === it.listing_id;
                     return (
                       <ClickRow key={it.listing_id} className={focused ? "align-top !bg-amber-100" : "align-top"} href={canEdit ? editHref : undefined}>
