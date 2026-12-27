@@ -25,7 +25,7 @@ type ModelRow = {
   parent_name: string | null;
   ebay_submodel: string | null;
   submodels: number;
-  serials: string | null;
+  serials?: string | null;
 };
 type ModelsResp = { total: number; items: ModelRow[] };
 type YearRow = { vehicle_id: number; year: number; submodel: string | null; serial_number: string | null; products: number };
