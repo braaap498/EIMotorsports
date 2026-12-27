@@ -48,7 +48,7 @@ type Saved = {
   category?: string;
   distributor?: string; // a distributor id, or "none"
   brand?: string; // a manufacturer id
-  stock?: string; // shelf | no_shelf | distributor_only
+  stockChoice?: string; // available | shelf | no_shelf | distributor_only | "" (all)
   noFitment?: boolean; // older saved screens
   offset: number;
   sort?: SortKey | "";
@@ -128,7 +128,7 @@ export default function ProductsPage() {
   const [category, setCategory] = useState("");
   const [distributor, setDistributor] = useState("");
   const [brand, setBrand] = useState("");
-  const [stock, setStock] = useState("");
+  const [stock, setStock] = useState("available");
   const [options, setOptions] = useState<FilterOptions>({ distributors: [], brands: [] });
   const [sort, setSort] = useState<SortKey | "">("");
   const [dir, setDir] = useState<"asc" | "desc">("asc");
@@ -181,7 +181,7 @@ export default function ProductsPage() {
       setCategory(saved.category ?? "");
       setDistributor(saved.distributor ?? "");
       setBrand(saved.brand ?? "");
-      setStock(saved.stock ?? "");
+      setStock(saved.stockChoice ?? "available"); // a new name, so filters saved before this default start on it
       setOffset(saved.offset);
       setSort(saved.sort ?? "");
       setDir(saved.dir ?? "asc");
@@ -199,7 +199,7 @@ export default function ProductsPage() {
   }, []);
 
   useEffect(() => {
-    if (ready) saveSaved("products", { q, exact, published, fitment, category, distributor, brand, stock, offset, sort, dir });
+    if (ready) saveSaved("products", { q, exact, published, fitment, category, distributor, brand, stockChoice: stock, offset, sort, dir });
   }, [ready, q, exact, published, fitment, category, distributor, brand, stock, offset, sort, dir]);
 
   // The Distributor and Brand choices. Brands follow the chosen distributor; a chosen brand that distributor does not carry is cleared.
@@ -293,7 +293,7 @@ export default function ProductsPage() {
   }
 
   const modeLabel = MODE_OPTIONS.find((o) => o.value === bulkMode)?.label ?? "";
-  const anyFilter = Boolean(q || published || fitment || category || distributor || brand || stock);
+  const anyFilter = Boolean(q || published || fitment || category || distributor || brand || (stock && stock !== "available")); // the default alone does not unlock "apply to all"
   const pageIds = data.items.map((i) => i.id);
   const allOnPage = pageIds.length > 0 && pageIds.every((id) => sel.has(id));
 
@@ -488,6 +488,7 @@ export default function ProductsPage() {
         </Field>
         <Field label="Stock" className="w-56 shrink-0">
           <select className={inputCls} value={stock} onChange={(e) => filterChange(() => setStock(e.target.value))}>
+            <option value="available">On our shelf or at distributor</option>
             <option value="">All products</option>
             <option value="shelf">On our shelf</option>
             <option value="no_shelf">None on our shelf</option>

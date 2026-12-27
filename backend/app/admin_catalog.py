@@ -1102,7 +1102,16 @@ FitmentMode = Literal["vehicle", "universal_search", "universal_category", "not_
 # The Stock filter: where the product can be had from. Shelf = our own stock (for a kit, the kits our single-part products
 # can make); a distributor part is what we can order in when the shelf is empty.
 _ON_SHELF = f"{shelf_sql('p')} > 0"
+# Every piece of the product has enough stock at its distributor to make at least one.
+_AT_DISTRIBUTOR = (
+    "(exists (select 1 from product_kit_parts ks where ks.product_id = p.id) and not exists ("
+    " select 1 from product_kit_parts ks"
+    " left join supplier_items si on si.id = ks.supplier_item_id and si.active"
+    " where ks.product_id = p.id"
+    " and coalesce(si.qty_indiana, 0) + coalesce(si.qty_nevada, 0) + coalesce(si.qty_other, 0) < greatest(coalesce(ks.quantity, 1), 1)))"
+)
 STOCK_FILTERS = {
+    "available": f"({_ON_SHELF} or {_AT_DISTRIBUTOR})",
     "shelf": f"({_ON_SHELF})",
     "no_shelf": f"(not {_ON_SHELF})",
     "distributor_only": f"(not {_ON_SHELF} and exists (select 1 from product_kit_parts ks where ks.product_id = p.id and ks.distributor_id is not null))",
