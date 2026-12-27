@@ -440,10 +440,18 @@ def _merge_one(db: Session, src: int, dst: int, remember_names: bool = False) ->
         {"src": src, "dst": dst},
     ).all()
     for dv in dupes:
+        db.execute(  # a kept link with no application note takes the other's
+            text(
+                "update product_fitment k set application_note = o.application_note from product_fitment o "
+                "where k.vehicle_id = :dv and o.vehicle_id = :sv and o.product_id = k.product_id "
+                "and coalesce(k.application_note, '') = ''"
+            ),
+            {"sv": dv.src_vehicle, "dv": dv.dst_vehicle},
+        )
         db.execute(
             text(
-                "insert into product_fitment (product_id, vehicle_id, notes, source) "
-                "select pf.product_id, :dv, pf.notes, pf.source from product_fitment pf "
+                "insert into product_fitment (product_id, vehicle_id, notes, source, application_note) "
+                "select pf.product_id, :dv, pf.notes, pf.source, pf.application_note from product_fitment pf "
                 "where pf.vehicle_id = :sv "
                 "and not exists (select 1 from product_fitment x "
                 "                where x.product_id = pf.product_id and x.vehicle_id = :dv)"
@@ -786,18 +794,29 @@ def move_model_products(model_id: int, body: MoveProducts, db: Session = Depends
             text(
                 """
                 with src as (
-                  select pf.product_id, pf.notes, pf.source,
+                  select pf.product_id, pf.notes, pf.source, pf.application_note,
                          (select min(t.id) from vehicles t
                            where t.model_id = :dst and t.year = sv.year and t.submodel is not distinct from sv.submodel) as tv
                   from product_fitment pf join vehicles sv on sv.id = pf.vehicle_id
                   where sv.model_id = :src and pf.product_id = any(cast(:ids as bigint[]))
                 )
-                insert into product_fitment (product_id, vehicle_id, notes, source)
-                select distinct on (s.product_id, s.tv) s.product_id, s.tv, s.notes, s.source
+                insert into product_fitment (product_id, vehicle_id, notes, source, application_note)
+                select distinct on (s.product_id, s.tv) s.product_id, s.tv, s.notes, s.source, s.application_note
                 from src s
                 where s.tv is not null
                   and not exists (select 1 from product_fitment x where x.product_id = s.product_id and x.vehicle_id = s.tv)
                 """
+            ),
+            prm,
+        )
+        # 2b. links the target already had, with no note, take the note from the source
+        db.execute(
+            text(
+                "update product_fitment k set application_note = o.application_note "
+                "from product_fitment o, vehicles sv, vehicles t "
+                "where o.vehicle_id = sv.id and sv.model_id = :src and k.vehicle_id = t.id and t.model_id = :dst "
+                "and t.year = sv.year and t.submodel is not distinct from sv.submodel and k.product_id = o.product_id "
+                "and o.product_id = any(cast(:ids as bigint[])) and coalesce(k.application_note, '') = ''"
             ),
             prm,
         )
@@ -1706,7 +1725,7 @@ def product_fitment(product_id: int, db: Session = Depends(get_db)):
         text(
             """
             select vm.id as model_id, mk.name as make, vm.name as model,
-                   vt.slug as vehicle_type, v.id as vehicle_id, v.year, v.submodel, pf.notes
+                   vt.slug as vehicle_type, v.id as vehicle_id, v.year, v.submodel, pf.notes, pf.application_note
             from product_fitment pf
             join vehicles v on v.id = pf.vehicle_id
             join vehicle_models vm on vm.id = v.model_id
@@ -1730,7 +1749,7 @@ def product_fitment(product_id: int, db: Session = Depends(get_db)):
                 "years": [],
             },
         )
-        m["years"].append({"vehicle_id": r.vehicle_id, "year": r.year, "submodel": r.submodel})
+        m["years"].append({"vehicle_id": r.vehicle_id, "year": r.year, "submodel": r.submodel, "application_note": r.application_note})
     return {"is_universal": prod.is_universal, "models": list(models.values()), "catalog_fitment": _catalog_fitment_info(db, product_id)}
 
 

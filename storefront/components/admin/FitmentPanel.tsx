@@ -7,7 +7,8 @@ import { useAccess } from "./AdminAccess";
 import KitFitmentReview from "./KitFitmentReview";
 import { MODE_FLAGS, MODE_OPTIONS, modeOf, type FitmentFlags } from "../../lib/fitmentMode";
 
-type FitYear = { vehicle_id: number; year: number; submodel: string | null };
+type FitYear = { vehicle_id: number; year: number; submodel: string | null; application_note: string | null };
+type PasteResult = { applied: boolean; notes: number; added: number; missing: string[]; warnings: string[] };
 type FitModel = {
   model_id: number;
   make: string;
@@ -55,6 +56,8 @@ export default function FitmentPanel({
   const [years, setYears] = useState<number[]>([]);
   const [allYears, setAllYears] = useState(false);
   const [picked, setPicked] = useState<Set<number>>(new Set());
+  const [paste, setPaste] = useState("");
+  const [checked, setChecked] = useState<PasteResult | null>(null); // what saving the pasted list would do
   const [rangeFrom, setRangeFrom] = useState("");
   const [rangeTo, setRangeTo] = useState("");
 
@@ -159,6 +162,40 @@ export default function FitmentPanel({
       await api(`/products/${productId}/fitment/remove`, { method: "POST", body });
       loadFits();
     } catch (e) {
+      setMsg({ kind: "error", text: errMsg(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function editNote(years: FitYear[], label: string) {
+    const current = Array.from(new Set(years.map((y) => y.application_note ?? "")));
+    const note = prompt(`Application note for ${label} (leave empty to clear)`, current.length === 1 ? current[0] : "");
+    if (note === null) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      await api(`/products/${productId}/application-notes`, { method: "PUT", body: { vehicle_ids: years.map((y) => y.vehicle_id), note } });
+      loadFits();
+    } catch (e) {
+      setMsg({ kind: "error", text: errMsg(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function sendPaste(apply: boolean) {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const r = await api<PasteResult>(`/products/${productId}/application-notes/paste`, { method: "POST", body: { text: paste, apply } });
+      setChecked(r);
+      if (apply) {
+        setPaste("");
+        loadFits();
+      }
+    } catch (e) {
+      setChecked(null);
       setMsg({ kind: "error", text: errMsg(e) });
     } finally {
       setBusy(false);
@@ -374,6 +411,38 @@ export default function FitmentPanel({
 
       {mayAdd && mode !== "not_vehicle" && addForm("top")}
 
+      {mayAdd && mode !== "not_vehicle" && (
+        <details className="rounded border border-gray-200 p-3">
+          <summary className="cursor-pointer text-sm font-medium text-gray-700">Paste application notes</summary>
+          <div className="mt-2 space-y-2">
+            <p className="text-xs text-gray-500">Make on its own line, then a year, then each model followed by its &ldquo;Application: …&rdquo; line.</p>
+            <textarea
+              className={`${inputCls} h-40 w-full font-mono text-xs`}
+              value={paste}
+              onChange={(e) => {
+                setPaste(e.target.value);
+                setChecked(null);
+              }}
+            />
+            <div className="flex gap-2">
+              <button type="button" className={btn2Cls} disabled={busy || !paste.trim()} onClick={() => void sendPaste(false)}>Check</button>
+              <button type="button" className={btnCls} disabled={busy || !paste.trim() || !checked} onClick={() => void sendPaste(true)}>Save notes</button>
+            </div>
+            {checked && (
+              <div className="space-y-1 text-sm">
+                <p>
+                  {checked.applied ? "Saved: " : "Ready to save: "}
+                  {checked.notes} model year note(s), {checked.added} model year(s) {checked.applied ? "added" : "to add"} to this product&apos;s fitment.
+                </p>
+                {[...checked.warnings, ...checked.missing.map((m) => `Not in the fitment tool, skipped: ${m}`)].map((w, i) => (
+                  <p key={i} className="text-amber-800">{w}</p>
+                ))}
+              </div>
+            )}
+          </div>
+        </details>
+      )}
+
       {(mode !== "not_vehicle" || fits.length > 0) && (
       <div>
         <h3 className="mb-2 text-sm font-medium text-gray-700">Fits these machines</h3>
@@ -415,6 +484,12 @@ export default function FitmentPanel({
                     <span className="ml-2 text-xs font-normal text-gray-500">{f.years.length} year(s)</span>
                     </span>
                   </div>
+                  <div className="flex gap-2">
+                  {mayAdd && (
+                    <button type="button" className={btn2Cls} disabled={busy} onClick={() => void editNote(f.years, `${f.make} ${f.model} (all years)`)}>
+                      Note for all years
+                    </button>
+                  )}
                   {mayRemove && (
                     <button
                       className={dangerCls}
@@ -426,11 +501,19 @@ export default function FitmentPanel({
                       Remove model
                     </button>
                   )}
+                  </div>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {f.years.map((y) => (
                     <span key={y.vehicle_id} className="inline-flex items-center gap-1 rounded border border-gray-300 bg-gray-50 px-2 py-1 text-sm">
                       {y.year}
+                      {mayAdd ? (
+                        <button type="button" className="text-xs text-blue-700 underline" disabled={busy} onClick={() => void editNote([y], `${y.year} ${f.make} ${f.model}`)}>
+                          {y.application_note || "+ note"}
+                        </button>
+                      ) : (
+                        y.application_note && <span className="text-xs text-gray-600">{y.application_note}</span>
+                      )}
                       {mayRemove && (
                         <button type="button" className="text-gray-400 hover:text-red-600" disabled={busy} onClick={() => remove({ vehicle_ids: [y.vehicle_id] })} aria-label={`Remove ${y.year}`}>
                           ×

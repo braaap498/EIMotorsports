@@ -5,6 +5,7 @@ import type { Metadata } from "next";
 import { SITE_URL, jsonLdString, plainText, robotsMeta, yearRanges } from "../../../lib/site";
 import ProductGallery from "../../../components/site/ProductGallery";
 import AddToCart from "../../../components/site/AddToCart";
+import ApplicationNote from "../../../components/site/ApplicationNote";
 import { getJson } from "../../../lib/cachedApi";
 
 type Detail = {
@@ -164,6 +165,10 @@ async function Product({ params }: { params: Promise<{ slug: string }> }) {
             dangerouslySetInnerHTML={{ __html: p.description }}
           />
         )}
+
+        <Suspense fallback={null}>
+          <ApplicationNote slug={p.slug} />
+        </Suspense>
 
         {p.fits && p.fits.length > 0 && (
           <section className="mt-6 text-sm">

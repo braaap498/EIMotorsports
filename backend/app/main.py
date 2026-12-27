@@ -16,6 +16,9 @@ from sqlalchemy.orm import Session
 from app.about import admin_router as admin_about_router
 from app.about import store_router as store_about_router
 from app.admin_catalog import router as admin_catalog_router
+from app.application_notes import admin_router as admin_application_notes_router
+from app.application_notes import ensure_columns as ensure_application_note_column
+from app.application_notes import store_router as store_application_notes_router
 from app.admin_cleanup import router as admin_cleanup_router
 from app.admin_ebay_compat import router as admin_ebay_compat_router
 from app.admin_ebay_fitment import router as admin_ebay_fitment_router
@@ -143,6 +146,7 @@ def ping_db(db: Session = Depends(get_db)):
 # Mount sub-routers on admin_router BEFORE admin_router itself is included,
 # so they pick up the /admin prefix and the staff check.
 admin_router.include_router(admin_catalog_router)
+admin_router.include_router(admin_application_notes_router)
 admin_router.include_router(admin_cleanup_router)
 admin_router.include_router(manufacturers_router)
 admin_router.include_router(part_types_router)
@@ -201,6 +205,7 @@ app.include_router(admin_router)
 app.include_router(scan_pair_public_router)  # phone scanning: the secret link in the QR code is the permission
 app.include_router(ebay_sales_public_router)  # optional outside pinger, protected by EBAY_POLL_SECRET
 app.include_router(fitment_router)
+app.include_router(store_application_notes_router)
 app.include_router(store_extras_router)
 app.include_router(seo_router)
 app.include_router(store_checkout_router)
@@ -236,6 +241,12 @@ def _order_activity_tables():
 def _scan_pair_tables():
     """Scanning with a phone: the pairing tables (the Phone button on a scan box)."""
     ensure_scan_pair_tables()
+
+
+@app.on_event("startup")
+def _application_note_column():
+    """product_fitment.application_note: the per-product, per-vehicle note such as Front or Rear."""
+    ensure_application_note_column()
 
 
 @app.on_event("startup")

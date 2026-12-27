@@ -985,6 +985,16 @@ def merge(body: MergeIn, db: Session = Depends(get_db), user: AuthUser = Depends
                 ),
                 {"pid": sid, "v": vids},
             )
+            # application notes: the kept product's own win; a blank one takes a duplicate's
+            db.execute(
+                text(
+                    "update product_fitment k set application_note = "
+                    "(select o.application_note from product_fitment o where o.vehicle_id = k.vehicle_id "
+                    "and o.product_id = any(cast(:m as bigint[])) and o.application_note <> '' order by o.product_id limit 1) "
+                    "where k.product_id = :pid and coalesce(k.application_note, '') = ''"
+                ),
+                {"pid": sid, "m": merged},
+            )
 
         # ---- photos: if the kept product has none, adopt one duplicate's set ------------
         if survivor.photo_count == 0:
