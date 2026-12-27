@@ -410,7 +410,16 @@ def _paste_plan(db: Session, text_in: str):
             have = set()
             if ex:
                 have = {r.year for r in db.execute(text("select year from vehicles where model_id = :m"), {"m": ex.get("id")})}
+            serials = mo.get("serials") or {}
+            current: dict[int, str] = {}
+            if ex and serials:
+                current = {r.year: r.serial_number for r in db.execute(
+                    text("select year, serial_number from vehicles where model_id = :m and coalesce(serial_number, '') <> ''"),
+                    {"m": ex["id"]})}
+            conflicts = [{"year": y, "current": current[y], "new": v} for y, v in sorted(serials.items())
+                         if y in current and current[y].upper() != v]
             pm_models.append({
+                "serials": serials, "serial_conflicts": conflicts,
                 "model": mo["model"], "years": mo["years"], "model_id": ex["id"] if ex else None,
                 "model_exists": bool(ex), "type_id": ex["vehicle_type_id"] if ex else None,
                 "new_years": len([y for y in mo["years"] if y not in have]), "similar": similar,
@@ -426,7 +435,7 @@ def paste_preview(body: PasteIn, db: Session = Depends(get_db)):
         raise HTTPException(413, "That text is too long; paste one catalog part at a time.")
     plan, warnings = _paste_plan(db, body.text)
     if not plan:
-        raise HTTPException(400, "No makes, years and models were found in that text.")
+        raise HTTPException(400, " ".join(["No makes, years and models were found in that text.", *warnings[:3]]))
     return {
         "makes": plan, "warnings": warnings,
         "totals": {
@@ -442,6 +451,7 @@ class PasteApply(BaseModel):
     vehicle_type_id: int
     skip_makes: list[str] = []           # make names unchecked in the preview
     skip_models: list[str] = []          # "make|model" pairs unchecked in the preview
+    overwrite_serials: list[str] = []    # "make|model|year" the person chose to overwrite; any other serial already there is kept
 
 
 @router.post("/products/{product_id}/paste/apply")
@@ -454,7 +464,8 @@ def paste_apply(product_id: int, body: PasteApply, db: Session = Depends(get_db)
     plan, _ = _paste_plan(db, body.text)
     skip_mk = {_norm(x) for x in body.skip_makes}
     skip_mo = set(body.skip_models)
-    c = {"makes_created": 0, "models_created": 0, "types_filled": 0, "years_created": 0, "fitment_added": 0, "already_had": 0}
+    c = {"makes_created": 0, "models_created": 0, "types_filled": 0, "years_created": 0, "fitment_added": 0, "already_had": 0,
+         "serials_added": 0, "serials_replaced": 0, "serials_kept": 0}
     note = "catalog paste"
     made: dict[tuple, int] = {}   # (make id, model key) created earlier in this paste, so two spellings never make two models
     try:
@@ -494,6 +505,17 @@ def paste_apply(product_id: int, body: PasteApply, db: Session = Depends(get_db)
                     text("insert into vehicles (model_id, year) select :m, y from unnest(cast(string_to_array(:ys, ',') as int[])) as y "
                          "where not exists (select 1 from vehicles v where v.model_id = :m and v.year = y)"),
                     {"m": model_id, "ys": ys}).rowcount
+                for year, serial in (mo.get("serials") or {}).items():
+                    p = {"m": model_id, "y": year, "s": serial}
+                    old = db.execute(
+                        text("select max(serial_number) from vehicles where model_id = :m and year = :y and serial_number <> ''"), p).scalar()
+                    if old and old.upper() == serial:
+                        continue
+                    if old and f"{pm['make']}|{mo['model']}|{year}" not in body.overwrite_serials:
+                        c["serials_kept"] += 1
+                        continue
+                    db.execute(text("update vehicles set serial_number = :s where model_id = :m and year = :y"), p)
+                    c["serials_replaced" if old else "serials_added"] += 1
                 added = db.execute(
                     text("insert into product_fitment (product_id, vehicle_id, notes, source) "
                          "select :p, v.id, :n, 'research' from vehicles v where v.model_id = :m "

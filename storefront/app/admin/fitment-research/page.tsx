@@ -16,7 +16,7 @@ type Pdf = { id: number; name: string; brand: string; status: string; pages: num
 
 type Found = { id: number; title: string; sku: string; mpn: string | null; fitment_rows: number };
 type VType = { id: number; name: string; slug: string };
-type PModel = { model: string; years: number[]; model_exists: boolean; new_years: number; similar: string[]; type_id: number | null };
+type PModel = { model: string; years: number[]; model_exists: boolean; new_years: number; similar: string[]; type_id: number | null; serials: Record<string, string>; serial_conflicts: { year: number; current: string; new: string }[] };
 type PMake = { make: string; make_exists: boolean; models: PModel[] };
 type Preview = {
   makes: PMake[]; warnings: string[];
@@ -57,6 +57,7 @@ export default function FitmentResearchPage() {
   const [preview, setPreview] = useState<Preview | null>(null);
   const [skipMakes, setSkipMakes] = useState<Record<string, boolean>>({});
   const [skipModels, setSkipModels] = useState<Record<string, boolean>>({});
+  const [overwrite, setOverwrite] = useState<Record<string, boolean>>({}); // serial numbers to replace; default is keep
 
   useEffect(() => {
     if (!msg || msg.kind === "error") return;
@@ -127,7 +128,7 @@ export default function FitmentResearchPage() {
 
   const previewPaste = () => runIn("paste", async () => {
     const r = await api<Preview>("/fitment-research/paste/preview", { method: "POST", body: { text: pasted } });
-    setPreview(r); setSkipMakes({}); setSkipModels({});
+    setPreview(r); setSkipMakes({}); setSkipModels({}); setOverwrite({});
     const t = r.totals;
     return `Read ${t.makes} makes, ${t.models} models, ${t.model_years} model-years. ${t.new_makes} new makes and ${t.new_models} new models would be created. Nothing is saved yet.`;
   });
@@ -143,10 +144,12 @@ export default function FitmentResearchPage() {
         text: pasted, vehicle_type_id: Number(vtype),
         skip_makes: Object.keys(skipMakes).filter((k) => skipMakes[k]),
         skip_models: Object.keys(skipModels).filter((k) => skipModels[k]),
+        overwrite_serials: Object.keys(overwrite).filter((k) => overwrite[k]),
       },
     });
     setPreview(null); setPasted("");
-    return `Fitment added to ${target.title}: ${r.fitment_added} vehicles (${r.already_had} already had). Created ${r.makes_created} makes, ${r.models_created} models and ${r.years_created} years.`;
+    return `Fitment added to ${target.title}: ${r.fitment_added} vehicles (${r.already_had} already had). Created ${r.makes_created} makes, ${r.models_created} models and ${r.years_created} years.` +
+      (r.serials_added || r.serials_replaced || r.serials_kept ? ` Serial numbers: ${r.serials_added} added, ${r.serials_replaced} overwritten, ${r.serials_kept} kept.` : "");
   });
 
   const uploadPdf = (f: File) => run(async () => {
@@ -210,7 +213,7 @@ export default function FitmentResearchPage() {
             </div>
           </div>
         </div>
-        <textarea className={inputCls + " h-96 w-full font-mono text-xs"} placeholder={"BMW\n2019\nF750GS\n2009\nG650GS\n…\nBuell\n2003\nXB9R Firebolt\n\nOR\n\nHONDA Rancher 420 2x4 2009 - 2026\nHONDA Rancher 420 4x4 EPS 2020 - 2024\nHONDA Rancher 420 AT 4x4 IRS 2009 - 2014\n\nOR\n\nYear\tMake\tModel\n2006\tYamaha\tBlaster 200\n2006\tYamaha\tBlaster 200 Special Edition\n2005\tYamaha\tBlaster 200"}
+        <textarea className={inputCls + " h-96 w-full font-mono text-xs"} placeholder={"BMW\n2019\nF750GS\n2009\nG650GS\n\nOR\n\nHONDA Rancher 420 2x4 2009 - 2026\nHONDA Rancher 420 4x4 EPS 2020 - 2024\nHONDA Rancher 420 AT 4x4 IRS 2009 - 2014\n\nOR\n\nYear\tMake\tModel\n2006\tYamaha\tBlaster 200\n2006\tYamaha\tBlaster 200 Special Edition\n2005\tYamaha\tBlaster 200\n\nOR\n\nArtic Cat\n2010 CF8 GREEN (S2010CFH1EUSG) - Piston And Crankshaft\n2010 CF8 LE BLACK (S2010CFHLEUSB) - Piston And Crankshaft\n2010 CF8 SNO PRO WHITE (S2010CFHSPUSW) - Piston And Crankshaft"}
           value={pasted} onChange={(e) => { setPasted(e.target.value); setPreview(null); }} />
         <div className="flex flex-wrap items-center gap-2">
           <label className="text-sm text-gray-600">New models go under type</label>
@@ -247,6 +250,19 @@ export default function FitmentResearchPage() {
                           {m.new_years > 0 && <span className="ml-1 text-xs text-gray-500">{m.new_years} new years</span>}
                           {m.similar.length > 0 && <span className="ml-1 text-xs text-amber-700">similar on site: {m.similar.join(", ")}</span>}
                           <div className="text-xs text-gray-500">{yearsText(m.years)}</div>
+                          {Object.keys(m.serials ?? {}).length > 0 && (
+                            <div className="font-mono text-xs text-gray-500">{Object.entries(m.serials).map(([y, v]) => `${y} ${v}`).join(", ")}</div>
+                          )}
+                          {(m.serial_conflicts ?? []).map((c) => {
+                            const ck = `${key}|${c.year}`;
+                            return (
+                              <div key={ck} className="mt-1 flex flex-wrap items-center gap-3 rounded bg-amber-50 px-2 py-1 text-xs text-amber-900">
+                                <span>{c.year} already has <b className="font-mono">{c.current}</b>. Pasted: <b className="font-mono">{c.new}</b></span>
+                                <label className="flex items-center gap-1"><input type="radio" name={ck} checked={!overwrite[ck]} onChange={() => setOverwrite({ ...overwrite, [ck]: false })} />Keep existing</label>
+                                <label className="flex items-center gap-1"><input type="radio" name={ck} checked={!!overwrite[ck]} onChange={() => setOverwrite({ ...overwrite, [ck]: true })} />Overwrite</label>
+                              </div>
+                            );
+                          })}
                         </div>
                       </li>
                     );

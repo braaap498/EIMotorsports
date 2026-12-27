@@ -282,7 +282,10 @@ def list_models(
                    (select max(v.year) from vehicles v where v.model_id = vm.id) as year_max,
                    (select count(distinct pf.product_id)
                       from product_fitment pf join vehicles v on v.id = pf.vehicle_id
-                     where v.model_id = vm.id) as products
+                     where v.model_id = vm.id) as products,
+                   (select string_agg(x.label, ', ' order by x.label)
+                      from (select distinct v.year || ' ' || v.serial_number as label from vehicles v
+                             where v.model_id = vm.id and v.serial_number <> '') x) as serials
             from vehicle_models vm
             join vehicle_makes mk on mk.id = vm.make_id
             left join vehicle_types vt on vt.id = vm.vehicle_type_id
@@ -413,6 +416,11 @@ def _merge_one(db: Session, src: int, dst: int, remember_names: bool = False) ->
             {"sv": dv.src_vehicle, "dv": dv.dst_vehicle},
         )
         db.execute(text("delete from product_fitment where vehicle_id = :sv"), {"sv": dv.src_vehicle})
+        db.execute(  # the kept model's serial number wins; a blank one takes the other's
+            text("update vehicles set serial_number = (select serial_number from vehicles where id = :sv) "
+                 "where id = :dv and coalesce(serial_number, '') = ''"),
+            {"sv": dv.src_vehicle, "dv": dv.dst_vehicle},
+        )
         db.execute(text("delete from vehicles where id = :sv"), {"sv": dv.src_vehicle})
 
     moved = db.execute(
@@ -626,7 +634,7 @@ def list_years(db: Session = Depends(get_db)):
 def model_years(model_id: int, db: Session = Depends(get_db)):
     rows = db.execute(
         text(
-            "select v.id as vehicle_id, v.year, v.submodel, "
+            "select v.id as vehicle_id, v.year, v.submodel, v.serial_number, "
             "(select count(*) from product_fitment pf where pf.vehicle_id = v.id) as products "
             "from vehicles v where v.model_id = :id order by v.year desc"
         ),
@@ -784,6 +792,22 @@ def add_model_years(model_id: int, body: YearRange, db: Session = Depends(get_db
     added = _insert_years(db, model_id, body.year_from, body.year_to)
     finish(db, refresh=True)
     return {"years_added": added}
+
+
+class SerialIn(BaseModel):
+    serial_number: str = Field("", max_length=40)
+
+
+@router.patch("/models/{model_id}/years/{year}")
+def set_serial_number(model_id: int, year: int, body: SerialIn, db: Session = Depends(get_db)):
+    """The serial number of one model-year, typed by hand. Empty clears it."""
+    value = body.serial_number.strip().upper() or None
+    n = db.execute(text("update vehicles set serial_number = :s where model_id = :m and year = :y"),
+                   {"s": value, "m": model_id, "y": year}).rowcount
+    if not n:
+        raise HTTPException(404, "That model-year no longer exists")
+    finish(db)
+    return {"serial_number": value}
 
 
 @router.delete("/models/{model_id}/years/{year}", status_code=204)

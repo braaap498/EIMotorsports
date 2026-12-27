@@ -13,7 +13,7 @@ import re
 from typing import Optional
 
 OPEN_END = 9999
-_ALIASES = {"canam": "can-am", "can am": "can-am", "gasgas": "gas gas", "arctic cat": "arctic cat", "arcticcat": "arctic cat"}
+_ALIASES = {"canam": "can-am", "can am": "can-am", "gasgas": "gas gas", "arctic cat": "arctic cat", "arcticcat": "arctic cat", "artic cat": "arctic cat", "articcat": "arctic cat"}
 
 
 def _norm(s: str) -> str:
@@ -281,6 +281,40 @@ def _parse_table_paste(text: str, known: set[str], known_names: dict[str, str]) 
     return {"makes": out, "warnings": [f"Ignored \"{ln}\": not a year, make and model." for ln in bad][:50]}
 
 
+# One line per model-year with its serial number:   "2010 CF8 GREEN (S2010CFH1EUSG) - Piston And Crankshaft"
+_SERIAL_LINE = re.compile(r"^(?P<year>(?:19|20)\d{2})\s+(?P<model>.+?)\s*\((?P<serial>(?=[A-Z0-9]*\d)[A-Z0-9]{8,20})\)(?:\s*[-\u2013\u2014].*)?$", re.I)
+
+
+def _parse_serial_paste(lines: list[str], known: set[str], known_names: dict[str, str]) -> Optional[dict]:
+    """Parse the serial number format, under a line with the make. Returns None when the text is not in that format."""
+    hits = [_SERIAL_LINE.match(ln) for ln in lines]
+    if not any(hits) or sum(1 for h in hits if h) * 2 < len(lines) - 3:   # a few heading lines are fine
+        return None
+    make = None
+    makes: dict[str, dict] = {}
+    warnings: list[str] = []
+    for ln, h in zip(lines, hits):
+        if not h:
+            key = _norm(_ALIASES.get(ln.lower(), ln))
+            if key in known:
+                make = _tidy_make(known_names.get(key, ln), known_names)
+            else:
+                warnings.append(f"Ignored \"{ln}\".")
+            continue
+        if not make:
+            warnings.append(f"Ignored \"{ln}\": put the make on its own line above it.")
+            continue
+        mk = makes.setdefault(_norm(make), {"make": make, "models": {}})
+        name, year, serial = h.group("model").strip(), int(h.group("year")), h.group("serial").upper()
+        mo = mk["models"].setdefault(_norm(name), {"model": name, "years": set(), "serials": {}})
+        mo["years"].add(year)
+        if mo["serials"].setdefault(year, serial) != serial:
+            warnings.append(f"{year} {name} is listed with two serial numbers; {mo['serials'][year]} is used, not {serial}.")
+    out = [{"make": mk["make"], "models": [{**m, "years": sorted(m["years"])} for m in mk["models"].values()]}
+           for mk in makes.values()]
+    return {"makes": out, "warnings": warnings[:50]}
+
+
 def parse_fitment_paste(text: str, extra_makes: Optional[list[str]] = None) -> dict:
     """
     Parse copied fitment text shaped like:   Make / year / model / model / year / model ... / Make / year ...
@@ -297,6 +331,9 @@ def parse_fitment_paste(text: str, extra_makes: Optional[list[str]] = None) -> d
     known = {_norm(m) for m in KNOWN_MAKES} | {_norm(m) for m in (extra_makes or [])}
     known.discard("")
     known_names = {_norm(m): m for m in list(KNOWN_MAKES) + list(extra_makes or [])}
+    by_serial = _parse_serial_paste(lines, known, known_names)
+    if by_serial is not None:
+        return by_serial
     by_table = _parse_table_paste(text, known, known_names)  # from the raw text: its tabs separate the columns
     if by_table is not None:
         return by_table

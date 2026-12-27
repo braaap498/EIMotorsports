@@ -25,9 +25,10 @@ type ModelRow = {
   parent_name: string | null;
   ebay_submodel: string | null;
   submodels: number;
+  serials: string | null;
 };
 type ModelsResp = { total: number; items: ModelRow[] };
-type YearRow = { vehicle_id: number; year: number; submodel: string | null; products: number };
+type YearRow = { vehicle_id: number; year: number; submodel: string | null; serial_number: string | null; products: number };
 
 const LIMIT = 50;
 
@@ -330,6 +331,32 @@ function EditModal({
           <p className="text-xs text-gray-500">Number in brackets = products that fit that year.</p>
         </section>
 
+        <section className="space-y-2">
+          <h3 className="font-medium">Serial numbers</h3>
+          <p className="text-xs text-gray-500">One per year. Saved when you leave the box.</p>
+          <div className="max-h-48 space-y-1 overflow-y-auto">
+            {uniqueYears.map((y) => (
+              <label key={y.year} className="flex items-center gap-2 text-sm">
+                <span className="w-12">{y.year}</span>
+                <input
+                  className={`${inputCls} font-mono uppercase`}
+                  maxLength={40}
+                  defaultValue={y.serial_number ?? ""}
+                  onBlur={(e) => {
+                    const value = e.target.value.trim().toUpperCase();
+                    if (value === (y.serial_number ?? "")) return;
+                    run(async () => {
+                      await api(`/models/${model.id}/years/${y.year}`, { method: "PATCH", body: { serial_number: value } });
+                      loadYears();
+                      return `${y.year} serial number saved`;
+                    });
+                  }}
+                />
+              </label>
+            ))}
+          </div>
+        </section>
+
         <section className="space-y-3">
           <h3 className="font-medium">Merge into another model</h3>
           <p className="text-xs text-gray-500">
@@ -540,6 +567,7 @@ export default function ModelsPage() {
               <th className="px-3 py-2">Model</th>
               <th className="px-3 py-2">Type</th>
               <th className="px-3 py-2">Years</th>
+              <th className="px-3 py-2">Serial number</th>
               <th className="px-3 py-2">Products</th>
               <th className="px-3 py-2" />
             </tr>
@@ -565,6 +593,7 @@ export default function ModelsPage() {
                   </select>
                 </td>
                 <td className="px-3 py-2">{m.year_min == null ? <Badge tone="amber">no years</Badge> : yearSpan(m)}</td>
+                <td className="max-w-xs px-3 py-2 font-mono text-xs">{m.serials}</td>
                 <td className="px-3 py-2">{m.products}</td>
                 <td className="whitespace-nowrap px-3 py-2 text-right">
                   <button className={btn2Cls} onClick={() => setEditing(m)}>Edit</button>
@@ -573,7 +602,7 @@ export default function ModelsPage() {
               </tr>
             ))}
             {data.items.length === 0 && (
-              <tr><td colSpan={6} className="px-3 py-6 text-center text-gray-500">No models match.</td></tr>
+              <tr><td colSpan={7} className="px-3 py-6 text-center text-gray-500">No models match.</td></tr>
             )}
           </tbody>
         </table>
