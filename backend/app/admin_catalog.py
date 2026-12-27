@@ -1114,6 +1114,8 @@ STOCK_FILTERS = {
     "available": f"({_ON_SHELF} or {_AT_DISTRIBUTOR})",
     "shelf": f"({_ON_SHELF})",
     "no_shelf": f"(not {_ON_SHELF})",
+    # has distributor parts, and the distributor cannot supply at least one of them
+    "dist_out": f"(exists (select 1 from product_kit_parts kd where kd.product_id = p.id) and not {_AT_DISTRIBUTOR})",
     "distributor_only": f"(not {_ON_SHELF} and exists (select 1 from product_kit_parts ks where ks.product_id = p.id and ks.distributor_id is not null))",
 }
 

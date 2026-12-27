@@ -490,6 +490,7 @@ export default function ProductsPage() {
           <select className={inputCls} value={stock} onChange={(e) => filterChange(() => setStock(e.target.value))}>
             <option value="available">On our shelf or at distributor</option>
             <option value="">All products</option>
+            <option value="dist_out">Out of stock at distributor</option>
             <option value="shelf">On our shelf</option>
             <option value="no_shelf">None on our shelf</option>
             <option value="distributor_only">Distributor only (none on shelf)</option>
