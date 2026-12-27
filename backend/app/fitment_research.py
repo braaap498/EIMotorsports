@@ -406,7 +406,13 @@ def _paste_plan(db: Session, text_in: str):
             ex = next((m for m in mine if _norm(m["name"]) == n), None)
             similar = []
             if not ex and len(n) >= 3:
-                similar = [m["name"] for m in mine if _norm(m["name"]) and (n.startswith(_norm(m["name"])) or _norm(m["name"]).startswith(n))][:3]
+                close = [m for m in mine if _norm(m["name"]) and (n.startswith(_norm(m["name"])) or _norm(m["name"]).startswith(n))]
+                for m in sorted(close, key=lambda m: -len(_norm(m["name"])))[:6]:   # the closest names first
+                    rows = db.execute(text("select year, serial_number from vehicles where model_id = :m"), {"m": m["id"]}).all()
+                    similar.append({
+                        "id": m["id"], "name": m["name"], "type_id": m["vehicle_type_id"], "years": sorted({r.year for r in rows}),
+                        "serials": {r.year: r.serial_number for r in rows if r.serial_number},
+                    })
             have = set()
             if ex:
                 have = {r.year for r in db.execute(text("select year from vehicles where model_id = :m"), {"m": ex.get("id")})}
@@ -451,6 +457,7 @@ class PasteApply(BaseModel):
     vehicle_type_id: int
     skip_makes: list[str] = []           # make names unchecked in the preview
     skip_models: list[str] = []          # "make|model" pairs unchecked in the preview
+    use_models: dict[str, int] = {}      # "make|model" -> the similar model the person picked instead of creating a new one
     overwrite_serials: list[str] = []    # "make|model|year" the person chose to overwrite; any other serial already there is kept
 
 
@@ -484,6 +491,9 @@ def paste_apply(product_id: int, body: PasteApply, db: Session = Depends(get_db)
             for mo in pm["models"]:
                 if f"{pm['make']}|{mo['model']}" in skip_mo:
                     continue
+                picked = next((x for x in mo["similar"] if x["id"] == body.use_models.get(f"{pm['make']}|{mo['model']}")), None)
+                if picked:   # only one of the names offered in the preview
+                    mo = {**mo, "model_id": picked["id"], "type_id": picked["type_id"]}
                 model_id = mo["model_id"] or made.get((make_id, _norm(mo["model"])))
                 if not model_id:
                     base = _slugify(mo["model"]) or "model"

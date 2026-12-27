@@ -16,7 +16,8 @@ type Pdf = { id: number; name: string; brand: string; status: string; pages: num
 
 type Found = { id: number; title: string; sku: string; mpn: string | null; fitment_rows: number };
 type VType = { id: number; name: string; slug: string };
-type PModel = { model: string; years: number[]; model_exists: boolean; new_years: number; similar: string[]; type_id: number | null; serials: Record<string, string>; serial_conflicts: { year: number; current: string; new: string }[] };
+type Similar = { id: number; name: string; years: number[]; serials: Record<string, string> };
+type PModel = { model: string; years: number[]; model_exists: boolean; new_years: number; similar: Similar[]; type_id: number | null; serials: Record<string, string>; serial_conflicts: { year: number; current: string; new: string }[] };
 type PMake = { make: string; make_exists: boolean; models: PModel[] };
 type Preview = {
   makes: PMake[]; warnings: string[];
@@ -57,6 +58,7 @@ export default function FitmentResearchPage() {
   const [preview, setPreview] = useState<Preview | null>(null);
   const [skipMakes, setSkipMakes] = useState<Record<string, boolean>>({});
   const [skipModels, setSkipModels] = useState<Record<string, boolean>>({});
+  const [useModel, setUseModel] = useState<Record<string, number>>({}); // "make|model" -> similar model picked
   const [overwrite, setOverwrite] = useState<Record<string, boolean>>({}); // serial numbers to replace; default is keep
 
   useEffect(() => {
@@ -128,7 +130,7 @@ export default function FitmentResearchPage() {
 
   const previewPaste = () => runIn("paste", async () => {
     const r = await api<Preview>("/fitment-research/paste/preview", { method: "POST", body: { text: pasted } });
-    setPreview(r); setSkipMakes({}); setSkipModels({}); setOverwrite({});
+    setPreview(r); setSkipMakes({}); setSkipModels({}); setUseModel({}); setOverwrite({});
     const t = r.totals;
     return `Read ${t.makes} makes, ${t.models} models, ${t.model_years} model-years. ${t.new_makes} new makes and ${t.new_models} new models would be created. Nothing is saved yet.`;
   });
@@ -144,6 +146,7 @@ export default function FitmentResearchPage() {
         text: pasted, vehicle_type_id: Number(vtype),
         skip_makes: Object.keys(skipMakes).filter((k) => skipMakes[k]),
         skip_models: Object.keys(skipModels).filter((k) => skipModels[k]),
+        use_models: useModel,
         overwrite_serials: Object.keys(overwrite).filter((k) => overwrite[k]),
       },
     });
@@ -226,6 +229,25 @@ export default function FitmentResearchPage() {
         {preview && (
           <div className="space-y-2">
             {preview.warnings.length > 0 && <Notice kind="info">{preview.warnings.join(" ")}</Notice>}
+            {(() => {
+              const seen: Record<string, Set<string>> = {};
+              const names: Record<string, string> = {};
+              for (const mk of preview.makes) for (const m of mk.models) {
+                const key = `${mk.make}|${m.model}`;
+                const x = (m.similar ?? []).find((s) => s.id === useModel[key]);
+                if (!x || skipMakes[mk.make] || skipModels[key]) continue;
+                for (const [y, v] of Object.entries(m.serials ?? {})) {
+                  (seen[`${x.id}|${y}`] ??= new Set()).add(v);
+                  names[`${x.id}|${y}`] = `${y} ${x.name}`;
+                }
+              }
+              const clash = Object.keys(seen).filter((k) => seen[k].size > 1);
+              return clash.length > 0 && (
+                <Notice kind="info">
+                  {clash.map((k) => `${names[k]} is getting ${seen[k].size} serial numbers (${[...seen[k]].join(", ")}).`).join(" ")} Only one can be saved for each.
+                </Notice>
+              );
+            })()}
             {preview.makes.map((mk) => (
               <details key={mk.make} open className="rounded border border-gray-200">
                 <summary className="flex cursor-pointer items-center gap-2 px-3 py-2 text-sm">
@@ -241,19 +263,39 @@ export default function FitmentResearchPage() {
                 <ul className="divide-y border-t text-sm">
                   {mk.models.map((m) => {
                     const key = `${mk.make}|${m.model}`;
+                    const picked = (m.similar ?? []).find((x) => x.id === useModel[key]);
+                    const conflicts = !picked ? (m.serial_conflicts ?? []) : Object.entries(m.serials ?? {})
+                      .filter(([y, v]) => picked.serials[y] && picked.serials[y].toUpperCase() !== v)
+                      .map(([y, v]) => ({ year: Number(y), current: picked.serials[y], new: v }));
+                    const newYears = picked ? m.years.filter((y) => !picked.years.includes(y)).length : m.new_years;
+                    // picking a model clears any keep / overwrite answers, which belonged to the old choice
+                    const pick = (id: number) => {
+                      setUseModel(({ [key]: was, ...rest }) => (was === id ? rest : { ...rest, [key]: id }));
+                      setOverwrite((o) => Object.fromEntries(Object.entries(o).filter(([k]) => !k.startsWith(`${key}|`))));
+                    };
                     return (
                       <li key={key} className="flex items-start gap-2 px-3 py-1.5">
                         <input type="checkbox" className="mt-1" checked={!skipModels[key]} onChange={(e) => setSkipModels({ ...skipModels, [key]: !e.target.checked })} />
                         <div className="flex-1">
                           <span className="font-medium">{m.model}</span>{" "}
-                          <Badge tone={m.model_exists ? "gray" : "green"}>{m.model_exists ? "exists" : "new"}</Badge>
-                          {m.new_years > 0 && <span className="ml-1 text-xs text-gray-500">{m.new_years} new years</span>}
-                          {m.similar.length > 0 && <span className="ml-1 text-xs text-amber-700">similar on site: {m.similar.join(", ")}</span>}
+                          <Badge tone={picked ? "blue" : m.model_exists ? "gray" : "green"}>{picked ? `goes on ${picked.name}` : m.model_exists ? "exists" : "new"}</Badge>
+                          {newYears > 0 && <span className="ml-1 text-xs text-gray-500">{newYears} new years</span>}
+                          {m.similar.length > 0 && (
+                            <span className="ml-1 inline-flex flex-wrap items-center gap-1 text-xs text-amber-700">
+                              use similar:
+                              {m.similar.map((x) => (
+                                <button key={x.id} type="button" aria-pressed={picked?.id === x.id} onClick={() => pick(x.id)}
+                                  className={`rounded border px-2 py-0.5 ${picked?.id === x.id ? "border-blue-600 bg-blue-600 text-white" : "border-gray-300 bg-white text-gray-800 hover:bg-gray-50"}`}>
+                                  {x.name}
+                                </button>
+                              ))}
+                            </span>
+                          )}
                           <div className="text-xs text-gray-500">{yearsText(m.years)}</div>
                           {Object.keys(m.serials ?? {}).length > 0 && (
                             <div className="font-mono text-xs text-gray-500">{Object.entries(m.serials).map(([y, v]) => `${y} ${v}`).join(", ")}</div>
                           )}
-                          {(m.serial_conflicts ?? []).map((c) => {
+                          {conflicts.map((c) => {
                             const ck = `${key}|${c.year}`;
                             return (
                               <div key={ck} className="mt-1 flex flex-wrap items-center gap-3 rounded bg-amber-50 px-2 py-1 text-xs text-amber-900">
