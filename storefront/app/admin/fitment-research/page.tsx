@@ -37,6 +37,87 @@ const yearsText = (ys: number[]) => {
 
 const tone = (c: string) => (c === "high" ? "green" : c === "medium" ? "amber" : "gray");
 
+// one side of "Copy fitment": search for a product, then pick it
+function ProductSearch({ label, value, onPick }: { label: string; value: Found | null; onPick: (p: Found | null) => void }) {
+  const [q, setQ] = useState("");
+  const [list, setList] = useState<Found[] | null>(null);
+  const [error, setError] = useState("");
+  const search = async () => {
+    if (!q.trim()) return;
+    setError("");
+    try {
+      const r = await api<Found[]>(`/fitment-research/paste/products?q=${encodeURIComponent(q.trim())}`);
+      setList(r);
+      if (r.length === 1) onPick(r[0]);
+    } catch (e) {
+      setError(errMsg(e));
+    }
+  };
+  return (
+    <div className="min-w-0 space-y-2">
+      <div className="text-sm font-medium">{label}</div>
+      <div className="flex gap-2">
+        <input className={inputCls + " w-full"} placeholder="Product id, SKU or part #" value={q}
+          onChange={(e) => { setQ(e.target.value); setList(null); onPick(null); }} onKeyDown={(e) => e.key === "Enter" && search()} />
+        <button type="button" className={btn2Cls + " shrink-0"} disabled={!q.trim()} onClick={search}>Find</button>
+      </div>
+      {error && <p className="text-sm text-red-700">{error}</p>}
+      {value ? (
+        <p className="text-sm"><b>{value.title}</b> <span className="text-gray-400">{value.sku} {value.mpn ?? ""}</span> <Badge>{value.fitment_rows} vehicles</Badge></p>
+      ) : list && (
+        <ul className="max-h-60 divide-y overflow-y-auto rounded border border-gray-200 text-sm">
+          {list.map((f) => (
+            <li key={f.id}>
+              <button type="button" className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left hover:bg-gray-50" onClick={() => onPick(f)}>
+                <span className="truncate">{f.title} <span className="text-gray-400">{f.sku} {f.mpn ?? ""}</span></span>
+                <Badge>{f.fitment_rows} vehicles</Badge>
+              </button>
+            </li>
+          ))}
+          {list.length === 0 && <li className="px-3 py-2 text-gray-500">No product matches that.</li>}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function CopyFitment() {
+  const [from, setFrom] = useState<Found | null>(null);
+  const [to, setTo] = useState<Found | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<{ kind: "success" | "error"; text: string } | null>(null);
+  const copy = async () => {
+    if (!from || !to) return;
+    setBusy(true);
+    setResult(null);
+    try {
+      const r = await api<{ added: number; already_had: number }>(`/fitment-research/products/${to.id}/copy-from/${from.id}`, { method: "POST" });
+      setTo({ ...to, fitment_rows: to.fitment_rows + r.added });
+      setResult({ kind: "success", text: `${r.added} vehicles added to ${to.sku}${r.already_had ? `; it already had ${r.already_had}` : ""}.` });
+    } catch (e) {
+      setResult({ kind: "error", text: errMsg(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="space-y-3 rounded border border-gray-200 p-4">
+      <h2 className="font-semibold">Copy fitment</h2>
+      <p className="text-xs text-gray-500">Adds the source product&apos;s vehicles to the destination. Nothing the destination already has is removed.</p>
+      <div className="grid gap-4 md:grid-cols-2">
+        <ProductSearch label="Copy from" value={from} onPick={(p) => { setFrom(p); setResult(null); }} />
+        <ProductSearch label="Copy to" value={to} onPick={(p) => { setTo(p); setResult(null); }} />
+      </div>
+      {from && from.fitment_rows === 0 && <p className="text-sm text-amber-700">The source product has no vehicles to copy.</p>}
+      {from && to && from.id === to.id && <p className="text-sm text-amber-700">Choose two different products.</p>}
+      <button type="button" className={btnCls} disabled={busy || !from || !to || from.id === to.id || from.fitment_rows === 0} onClick={copy}>
+        {busy ? "Copying…" : "Copy fitment"}
+      </button>
+      {result && <Notice kind={result.kind}>{result.text}</Notice>}
+    </section>
+  );
+}
+
 export default function FitmentResearchPage() {
   const [rows, setRows] = useState<Row[]>([]);
   const [pdfs, setPdfs] = useState<Pdf[]>([]);
@@ -319,6 +400,8 @@ export default function FitmentResearchPage() {
           </div>
         )}
       </section>
+
+      <CopyFitment />
 
       <section className="space-y-2 rounded border border-gray-200 p-4">
         <h2 className="font-semibold">Catalog PDFs</h2>
