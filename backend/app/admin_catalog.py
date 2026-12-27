@@ -283,9 +283,9 @@ def list_models(
                    (select count(distinct pf.product_id)
                       from product_fitment pf join vehicles v on v.id = pf.vehicle_id
                      where v.model_id = vm.id) as products,
-                   (select string_agg(x.label, ', ' order by x.label)
-                      from (select distinct v.year || ' ' || v.serial_number as label from vehicles v
-                             where v.model_id = vm.id and v.serial_number <> '') x) as serials
+                   (select string_agg(x.serial_number, ', ' order by x.year)
+                      from (select v.serial_number, min(v.year) as year from vehicles v
+                             where v.model_id = vm.id and v.serial_number <> '' group by v.serial_number) x) as serials
             from vehicle_models vm
             join vehicle_makes mk on mk.id = vm.make_id
             left join vehicle_types vt on vt.id = vm.vehicle_type_id
@@ -348,6 +348,41 @@ def update_model(model_id: int, body: ModelUpdate, db: Session = Depends(get_db)
         raise HTTPException(404, "Model not found")
     finish(db, refresh=True)
     return {"id": model_id, "updated": list(fields)}
+
+
+class ParentIn(BaseModel):
+    parent_id: Optional[int] = None             # None makes it a model of its own again
+    ebay_submodel: str = Field("", max_length=200)
+
+
+@router.patch("/models/{model_id}/parent")
+def set_parent_model(model_id: int, body: ParentIn, db: Session = Depends(get_db)):
+    """Nest a model under another (a submodel), move a submodel to a different model, or make it a model again."""
+    one = text("select id, make_id, name, vehicle_type_id, parent_model_id from vehicle_models where id = :i")
+    m = db.execute(one, {"i": model_id}).first()
+    if not m:
+        raise HTTPException(404, "Model not found")
+    parent, sub = None, None
+    if body.parent_id is not None:
+        parent = db.execute(one, {"i": body.parent_id}).first()
+        if not parent or parent.id == m.id:
+            raise HTTPException(400, "Choose a different model to nest under")
+        if parent.make_id != m.make_id:
+            conflict(db, "A submodel must have the same make as the model it sits under")
+        if parent.parent_model_id is not None:
+            conflict(db, f'"{parent.name}" is itself a submodel. Submodels are one level deep, so pick a top-level model.')
+        if db.execute(text("select 1 from vehicle_models where parent_model_id = :i limit 1"), {"i": model_id}).first():
+            conflict(db, f'"{m.name}" has submodels of its own. Move them first.')
+        # blank: the model's name without the parent's in front, e.g. "Outlander 400" under "Outlander" is "400"
+        rest = m.name[len(parent.name):].strip() if m.name.lower().startswith(parent.name.lower() + " ") else ""
+        sub = " ".join(body.ebay_submodel.split()) or rest or m.name
+    db.execute(
+        text("update vehicle_models set parent_model_id = :p, ebay_submodel = :e, "
+             "vehicle_type_id = coalesce(vehicle_type_id, :t) where id = :i"),
+        {"p": body.parent_id, "e": sub, "t": parent.vehicle_type_id if parent else None, "i": model_id},
+    )
+    finish(db, refresh=True)
+    return {"parent_model_id": body.parent_id, "parent_name": parent.name if parent else None, "ebay_submodel": sub}
 
 
 def _opt_sql(db: Session, sql: str, params: dict, what: str) -> int:

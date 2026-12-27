@@ -147,6 +147,23 @@ function EditModal({
   const [mergeResults, setMergeResults] = useState<ModelRow[]>([]);
   const [msg, setMsg] = useState<{ kind: "error" | "success"; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  // where it sits now; moves forward when changed here, like "saved" above
+  const [nest, setNest] = useState({ id: model.parent_model_id, name: model.parent_name, sub: model.ebay_submodel });
+  const [subText, setSubText] = useState(model.ebay_submodel ?? "");
+  const [parentQ, setParentQ] = useState("");
+  const [parentResults, setParentResults] = useState<ModelRow[] | null>(null);
+
+  async function setParent(parentId: number | null, sub: string) {
+    await run(async () => {
+      const r = await api<{ parent_model_id: number | null; parent_name: string | null; ebay_submodel: string | null }>(
+        `/models/${model.id}/parent`, { method: "PATCH", body: { parent_id: parentId, ebay_submodel: sub } });
+      setNest({ id: r.parent_model_id, name: r.parent_name, sub: r.ebay_submodel });
+      setSubText(r.ebay_submodel ?? "");
+      setParentQ("");
+      setParentResults(null);
+      return r.parent_name ? `Saved: submodel of ${r.parent_name}` : "Saved: it is a model of its own";
+    });
+  }
 
   const loadYears = useCallback(() => {
     api<YearRow[]>(`/models/${model.id}/years`)
@@ -300,6 +317,54 @@ function EditModal({
         </section>
 
         <section className="space-y-3">
+          <h3 className="font-medium">Submodel</h3>
+          {model.submodels > 0 && !nest.id ? (
+            <p className="text-sm text-gray-500">
+              This model has {model.submodels} submodel{model.submodels === 1 ? "" : "s"}, so it can&apos;t go under another one. Move them first.
+            </p>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <span>{nest.id ? <>Submodel of <b>{nest.name}</b></> : "A model of its own."}</span>
+                {nest.id && <button type="button" className={btn2Cls} disabled={busy} onClick={() => setParent(null, "")}>Make it a model again</button>}
+              </div>
+              <Field label="eBay submodel text (blank = filled in from the model name)">
+                <div className="flex gap-2">
+                  <input className={inputCls} value={subText} onChange={(e) => setSubText(e.target.value)} />
+                  {nest.id && subText !== (nest.sub ?? "") && (
+                    <button type="button" className={btn2Cls} disabled={busy} onClick={() => setParent(nest.id, subText)}>Save</button>
+                  )}
+                </div>
+              </Field>
+              <form
+                className="flex gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  api<ModelsResp>(`/models?make_id=${saved.makeId}&q=${encodeURIComponent(parentQ)}&limit=200`)
+                    .then((r) => setParentResults(r.items.filter((m) => m.id !== model.id && m.id !== nest.id && !m.parent_model_id)))
+                    .catch((err) => setMsg({ kind: "error", text: errMsg(err) }));
+                }}
+              >
+                <ClearableInput className={inputCls} placeholder={nest.id ? "Move under: search model name" : "Put under: search model name"} value={parentQ} onChange={(e) => setParentQ(e.target.value)} onClear={() => { setParentQ(""); setParentResults(null); }} />
+                <button className={btn2Cls}>Search</button>
+              </form>
+              {parentResults && (
+                <ul className="max-h-48 divide-y divide-gray-100 overflow-y-auto text-sm">
+                  {parentResults.map((m) => (
+                    <li key={m.id} className="flex items-center justify-between py-2">
+                      <span>{m.make} {m.name} <span className="text-gray-400">({yearSpan(m)})</span></span>
+                      <button type="button" className={btn2Cls} disabled={busy} onClick={() => setParent(m.id, subText)}>Put under this</button>
+                    </li>
+                  ))}
+                  {parentResults.length === 0 && <li className="py-2 text-gray-500">No top-level model of this make matches.</li>}
+                </ul>
+              )}
+              <p className="text-xs text-gray-500">On the website, a model and its submodels share parts.</p>
+            </>
+          )}
+        </section>
+
+        <section className="space-y-3">
           <h3 className="font-medium">Years</h3>
           {/* Fixed height, so the window does not grow and shrink while stepping between models. */}
           <div className="flex h-40 flex-wrap content-start gap-2 overflow-y-auto rounded border border-gray-100 bg-white p-2">
@@ -339,7 +404,7 @@ function EditModal({
               <label key={y.year} className="flex items-center gap-2 text-sm">
                 <span className="w-12">{y.year}</span>
                 <input
-                  className={`${inputCls} font-mono uppercase`}
+                  className={`${inputCls} uppercase`}
                   maxLength={40}
                   defaultValue={y.serial_number ?? ""}
                   onBlur={(e) => {
@@ -593,7 +658,7 @@ export default function ModelsPage() {
                   </select>
                 </td>
                 <td className="px-3 py-2">{m.year_min == null ? <Badge tone="amber">no years</Badge> : yearSpan(m)}</td>
-                <td className="max-w-xs px-3 py-2 font-mono text-xs">{m.serials}</td>
+                <td className="max-w-xs px-3 py-2">{m.serials}</td>
                 <td className="px-3 py-2">{m.products}</td>
                 <td className="whitespace-nowrap px-3 py-2 text-right">
                   <button className={btn2Cls} onClick={() => setEditing(m)}>Edit</button>

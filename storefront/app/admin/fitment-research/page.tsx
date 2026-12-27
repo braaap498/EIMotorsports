@@ -293,13 +293,13 @@ export default function FitmentResearchPage() {
                           )}
                           <div className="text-xs text-gray-500">{yearsText(m.years)}</div>
                           {Object.keys(m.serials ?? {}).length > 0 && (
-                            <div className="font-mono text-xs text-gray-500">{Object.entries(m.serials).map(([y, v]) => `${y} ${v}`).join(", ")}</div>
+                            <div className="text-xs text-gray-500">{Object.values(m.serials).join(", ")}</div>
                           )}
                           {conflicts.map((c) => {
                             const ck = `${key}|${c.year}`;
                             return (
                               <div key={ck} className="mt-1 flex flex-wrap items-center gap-3 rounded bg-amber-50 px-2 py-1 text-xs text-amber-900">
-                                <span>{c.year} already has <b className="font-mono">{c.current}</b>. Pasted: <b className="font-mono">{c.new}</b></span>
+                                <span>{c.year} already has <b>{c.current}</b>. Pasted: <b>{c.new}</b></span>
                                 <label className="flex items-center gap-1"><input type="radio" name={ck} checked={!overwrite[ck]} onChange={() => setOverwrite({ ...overwrite, [ck]: false })} />Keep existing</label>
                                 <label className="flex items-center gap-1"><input type="radio" name={ck} checked={!!overwrite[ck]} onChange={() => setOverwrite({ ...overwrite, [ck]: true })} />Overwrite</label>
                               </div>
