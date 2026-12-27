@@ -8,6 +8,7 @@ import ModelProductsModal from "../../../components/admin/ModelProductsModal";
 import DuplicateModels from "../../../components/admin/DuplicateModels";
 import { loadSaved, saveSaved } from "../../../lib/savedState";
 import { Badge, Field, Modal, Notice, Pager, btnCls, btn2Cls, dangerCls, inputCls } from "../../../components/admin/ui";
+import { yearRanges } from "../../../lib/site";
 
 type Opt = { id: number; name: string };
 type ModelRow = {
@@ -26,6 +27,7 @@ type ModelRow = {
   ebay_submodel: string | null;
   submodels: number;
   serials?: string | null;
+  application_notes?: { product_id: number; sku: string; title: string; note: string; years: number[] }[];
 };
 type ModelsResp = { total: number; items: ModelRow[] };
 type YearRow = { vehicle_id: number; year: number; submodel: string | null; serial_number: string | null; products: number };
@@ -633,6 +635,7 @@ export default function ModelsPage() {
               <th className="px-3 py-2">Type</th>
               <th className="px-3 py-2">Years</th>
               <th className="px-3 py-2">Serial number</th>
+              <th className="px-3 py-2">Application note</th>
               <th className="px-3 py-2">Products</th>
               <th className="px-3 py-2" />
             </tr>
@@ -659,6 +662,16 @@ export default function ModelsPage() {
                 </td>
                 <td className="px-3 py-2">{m.year_min == null ? <Badge tone="amber">no years</Badge> : yearSpan(m)}</td>
                 <td className="max-w-xs px-3 py-2">{m.serials}</td>
+                <td className="max-w-xs px-3 py-2">
+                  <div className="max-h-24 space-y-1 overflow-y-auto">
+                    {(m.application_notes ?? []).map((n) => (
+                      <div key={`${n.product_id}|${n.note}`} title={n.title}>
+                        <span className="font-medium">{n.note}</span>{" "}
+                        <span className="text-xs text-gray-500">{yearRanges(n.years)} · {n.sku}</span>
+                      </div>
+                    ))}
+                  </div>
+                </td>
                 <td className="px-3 py-2">{m.products}</td>
                 <td className="whitespace-nowrap px-3 py-2 text-right">
                   <button className={btn2Cls} onClick={() => setEditing(m)}>Edit</button>
@@ -667,7 +680,7 @@ export default function ModelsPage() {
               </tr>
             ))}
             {data.items.length === 0 && (
-              <tr><td colSpan={7} className="px-3 py-6 text-center text-gray-500">No models match.</td></tr>
+              <tr><td colSpan={8} className="px-3 py-6 text-center text-gray-500">No models match.</td></tr>
             )}
           </tbody>
         </table>

@@ -315,6 +315,44 @@ def _parse_serial_paste(lines: list[str], known: set[str], known_names: dict[str
     return {"makes": out, "warnings": warnings[:50]}
 
 
+# A make line, a year line, then model lines, each optionally followed by "Application: Front".
+_APPLICATION_LINE = re.compile(r"^application(?:\s+note)?\s*:\s*(.*)$", re.I)
+
+
+def _parse_application_paste(lines: list[str], known: set[str], known_names: dict[str, str]) -> Optional[dict]:
+    """Parse the format with application notes. Returns None when the text has no "Application:" line."""
+    if not any(_APPLICATION_LINE.match(ln) for ln in lines):
+        return None
+    makes: dict[str, dict] = {}
+    warnings: list[str] = []
+    make = year = last = None
+    for ln in lines:
+        hit = _APPLICATION_LINE.match(ln)
+        key = _norm(_ALIASES.get(ln.lower(), ln))
+        if hit:
+            note = " ".join(hit.group(1).split())[:200]
+            if last is None:
+                warnings.append(f"Ignored \"{ln}\": there is no model above it.")
+            elif note:
+                have = last[0]["notes"].setdefault(last[1], [])
+                if note not in have:
+                    have.append(note)
+        elif _is_year_line(ln) is not None:
+            year, last = _is_year_line(ln), None
+        elif key in known or make is None:
+            make, year, last = _tidy_make(known_names.get(key, ln), known_names), None, None
+        elif year is None:
+            warnings.append(f"Ignored \"{ln}\": there is no year above it.")
+        else:
+            mk = makes.setdefault(_norm(make), {"make": make, "models": {}})
+            mo = mk["models"].setdefault(_norm(ln), {"model": ln, "years": set(), "notes": {}})
+            mo["years"].add(year)
+            last = (mo, year)
+    out = [{"make": mk["make"], "models": [{**m, "years": sorted(m["years"])} for m in mk["models"].values()]}
+           for mk in makes.values()]
+    return {"makes": out, "warnings": warnings[:50]}
+
+
 def parse_fitment_paste(text: str, extra_makes: Optional[list[str]] = None) -> dict:
     """
     Parse copied fitment text shaped like:   Make / year / model / model / year / model ... / Make / year ...
@@ -331,6 +369,9 @@ def parse_fitment_paste(text: str, extra_makes: Optional[list[str]] = None) -> d
     known = {_norm(m) for m in KNOWN_MAKES} | {_norm(m) for m in (extra_makes or [])}
     known.discard("")
     known_names = {_norm(m): m for m in list(KNOWN_MAKES) + list(extra_makes or [])}
+    by_application = _parse_application_paste(lines, known, known_names)
+    if by_application is not None:
+        return by_application
     by_serial = _parse_serial_paste(lines, known, known_names)
     if by_serial is not None:
         return by_serial

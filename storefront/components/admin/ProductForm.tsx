@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { api, errMsg } from "../../lib/adminApi";
 import DescriptionEditor from "./DescriptionEditor";
+import ApplicationNoteBox from "./ApplicationNoteBox";
 import FitmentPanel from "./FitmentPanel";
 import PartTypePicker from "./PartTypePicker";
 import QuantitiesPanel from "./QuantitiesPanel";
@@ -725,6 +726,7 @@ export default function ProductForm({ productId }: { productId?: number }) {
             disabled={!mayDetails}
             value={vals.description ?? ""}
             onChange={(html) => set("description", html)}
+            footer={<ApplicationNoteBox productId={productId} />}
           />
         </section>
 

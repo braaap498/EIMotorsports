@@ -18,7 +18,7 @@ type Pdf = { id: number; name: string; brand: string; status: string; pages: num
 type Found = { id: number; title: string; sku: string; mpn: string | null; fitment_rows: number };
 type VType = { id: number; name: string; slug: string };
 type Similar = { id: number; name: string; years: number[]; serials: Record<string, string> };
-type PModel = { model: string; years: number[]; model_exists: boolean; new_years: number; similar: Similar[]; type_id: number | null; serials: Record<string, string>; serial_conflicts: { year: number; current: string; new: string }[] };
+type PModel = { model: string; years: number[]; model_exists: boolean; new_years: number; similar: Similar[]; type_id: number | null; serials: Record<string, string>; notes: Record<string, string[]>; serial_conflicts: { year: number; current: string; new: string }[] };
 type PMake = { make: string; make_exists: boolean; models: PModel[] };
 type Preview = {
   makes: PMake[]; warnings: string[];
@@ -237,7 +237,8 @@ export default function FitmentResearchPage() {
     });
     setPreview(null); setPasted("");
     return `Fitment added to ${target.title}: ${r.fitment_added} vehicles (${r.already_had} already had). Created ${r.makes_created} makes, ${r.models_created} models and ${r.years_created} years.` +
-      (r.serials_added || r.serials_replaced || r.serials_kept ? ` Serial numbers: ${r.serials_added} added, ${r.serials_replaced} overwritten, ${r.serials_kept} kept.` : "");
+      (r.serials_added || r.serials_replaced || r.serials_kept ? ` Serial numbers: ${r.serials_added} added, ${r.serials_replaced} overwritten, ${r.serials_kept} kept.` : "") +
+      (r.application_notes ? ` Application notes: ${r.application_notes} model-years.` : "");
   });
 
   const uploadPdf = (f: File) => run(async () => {
@@ -377,6 +378,9 @@ export default function FitmentResearchPage() {
                             </span>
                           )}
                           <div className="text-xs text-gray-500">{yearsText(m.years)}</div>
+                          {Object.entries(m.notes ?? {}).map(([y, n]) => (
+                            <div key={y} className="text-xs text-gray-700">{y} Application Note: {n.join(" / ")}</div>
+                          ))}
                           {Object.keys(m.serials ?? {}).length > 0 && (
                             <div className="text-xs text-gray-500">{Object.values(m.serials).join(", ")}</div>
                           )}

@@ -447,7 +447,7 @@ def _paste_plan(db: Session, text_in: str):
             conflicts = [{"year": y, "current": current[y], "new": v} for y, v in sorted(serials.items())
                          if y in current and current[y].upper() != v]
             pm_models.append({
-                "serials": serials, "serial_conflicts": conflicts,
+                "serials": serials, "serial_conflicts": conflicts, "notes": mo.get("notes") or {},
                 "model": mo["model"], "years": mo["years"], "model_id": ex["id"] if ex else None,
                 "model_exists": bool(ex), "type_id": ex["vehicle_type_id"] if ex else None,
                 "new_years": len([y for y in mo["years"] if y not in have]), "similar": similar,
@@ -494,7 +494,8 @@ def paste_apply(product_id: int, body: PasteApply, db: Session = Depends(get_db)
     skip_mk = {_norm(x) for x in body.skip_makes}
     skip_mo = set(body.skip_models)
     c = {"makes_created": 0, "models_created": 0, "types_filled": 0, "years_created": 0, "fitment_added": 0, "already_had": 0,
-         "serials_added": 0, "serials_replaced": 0, "serials_kept": 0}
+         "serials_added": 0, "serials_replaced": 0, "serials_kept": 0, "application_notes": 0}
+    app_notes: dict[tuple, list] = {}   # (model id, year) -> notes; two pasted names can land on one model
     note = "catalog paste"
     made: dict[tuple, int] = {}   # (make id, model key) created earlier in this paste, so two spellings never make two models
     try:
@@ -556,6 +557,14 @@ def paste_apply(product_id: int, body: PasteApply, db: Session = Depends(get_db)
                     {"p": product_id, "m": model_id, "ys": ys, "n": note}).rowcount
                 c["fitment_added"] += added
                 c["already_had"] += len(mo["years"]) - added
+                for year, found in (mo.get("notes") or {}).items():
+                    have = app_notes.setdefault((model_id, year), [])
+                    have += [n for n in found if n not in have]
+        for (model_id, year), found in app_notes.items():   # a pasted note replaces the one this product had
+            c["application_notes"] += 1 if db.execute(
+                text("update product_fitment set application_note = :n where product_id = :p "
+                     "and vehicle_id in (select id from vehicles where model_id = :m and year = :y)"),
+                {"n": " / ".join(found), "p": product_id, "m": model_id, "y": year}).rowcount else 0
         _refresh(db)
         db.commit()
     except Exception:

@@ -301,7 +301,23 @@ def list_models(
         ),
         params,
     ).all()
-    return {"total": total, "items": [dict(r._mapping) for r in rows]}
+    items = [{**dict(r._mapping), "application_notes": []} for r in rows]
+    by_id = {m["id"]: m for m in items}
+    # application notes belong to a product on a vehicle, so each is listed with the part it is for
+    for r in db.execute(
+        text(
+            "select v.model_id, p.id as product_id, p.sku, p.title, pf.application_note as note, "
+            "array_agg(distinct v.year order by v.year) as years "
+            "from product_fitment pf join vehicles v on v.id = pf.vehicle_id join products p on p.id = pf.product_id "
+            "where v.model_id = any(cast(:ids as bigint[])) and pf.application_note <> '' "
+            "group by v.model_id, p.id, p.sku, p.title, pf.application_note order by p.title, p.id, min(v.year)"
+        ),
+        {"ids": list(by_id)},
+    ):
+        by_id[r.model_id]["application_notes"].append(
+            {"product_id": r.product_id, "sku": r.sku, "title": r.title, "note": r.note, "years": list(r.years)}
+        )
+    return {"total": total, "items": items}
 
 
 @router.post("/models", status_code=201)
@@ -1725,7 +1741,7 @@ def product_fitment(product_id: int, db: Session = Depends(get_db)):
         text(
             """
             select vm.id as model_id, mk.name as make, vm.name as model,
-                   vt.slug as vehicle_type, v.id as vehicle_id, v.year, v.submodel, pf.notes, pf.application_note
+                   vt.slug as vehicle_type, v.id as vehicle_id, v.year, v.submodel, pf.notes
             from product_fitment pf
             join vehicles v on v.id = pf.vehicle_id
             join vehicle_models vm on vm.id = v.model_id
@@ -1749,7 +1765,7 @@ def product_fitment(product_id: int, db: Session = Depends(get_db)):
                 "years": [],
             },
         )
-        m["years"].append({"vehicle_id": r.vehicle_id, "year": r.year, "submodel": r.submodel, "application_note": r.application_note})
+        m["years"].append({"vehicle_id": r.vehicle_id, "year": r.year, "submodel": r.submodel})
     return {"is_universal": prod.is_universal, "models": list(models.values()), "catalog_fitment": _catalog_fitment_info(db, product_id)}
 
 

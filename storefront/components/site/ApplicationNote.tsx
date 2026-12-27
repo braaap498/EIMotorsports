@@ -37,7 +37,7 @@ export default function ApplicationNote({ slug }: { slug: string }) {
   if (!data?.show) return null;
 
   return (
-    <section className="mt-6 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-gray-900">
+    <section className="mt-3 w-full rounded border border-gray-300 bg-gray-50 p-3 text-sm text-gray-900">
       <h2 className="font-semibold">Application Note:</h2>
       {!data.searched ? (
         <p className="mt-1">
