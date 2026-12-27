@@ -280,6 +280,28 @@ def dismiss(proposal_id: int, user: AuthUser = Depends(current_user), db: Sessio
     return {"dismissed": n}
 
 
+@router.post("/products/{product_id}/copy-from/{source_id}")
+@needs("fitment.add")
+def copy_fitment(product_id: int, source_id: int, db: Session = Depends(get_db)):
+    """Give one product every vehicle another one has. Fitment the destination already has is kept."""
+    if product_id == source_id:
+        raise HTTPException(400, "Choose two different products")
+    if len(db.execute(text("select id from products where id in (:a, :b)"), {"a": product_id, "b": source_id}).all()) != 2:
+        raise HTTPException(404, "Product not found")
+    p = {"d": product_id, "s": source_id}
+    total = db.execute(text("select count(distinct vehicle_id) from product_fitment where product_id = :s"), p).scalar()
+    if not total:
+        raise HTTPException(400, "The source product has no vehicle fitment to copy")
+    added = db.execute(text(
+        "insert into product_fitment (product_id, vehicle_id, notes, source) "
+        "select distinct on (f.vehicle_id) :d, f.vehicle_id, f.notes, f.source from product_fitment f "
+        "where f.product_id = :s and not exists (select 1 from product_fitment x where x.product_id = :d and x.vehicle_id = f.vehicle_id)"
+    ), p).rowcount
+    _refresh(db)
+    db.commit()
+    return {"added": added, "already_had": total - added}
+
+
 def _refresh(db: Session) -> None:
     if db.execute(text("select 1 from pg_matviews where schemaname = 'public' and matviewname = 'fitment_catalog'")).first():
         db.execute(text("refresh materialized view fitment_catalog"))
