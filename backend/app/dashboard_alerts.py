@@ -521,7 +521,72 @@ def _ended_in_stock(db: Session) -> Optional[dict]:
     )
 
 
-CHECKS = (_urgent_orders, _dropship_problems, _dropship_health, _kit_parts_low, _alternatives_low, _feed_stale, _qty_push_failed, _label_differs, _label_blank, _ended_in_stock, _guard_rail_holds)
+# A distributor catalog item's stock, whichever distributor it is.
+_ITEM_STOCK = "coalesce({si}.qty_indiana, 0) + coalesce({si}.qty_nevada, 0) + coalesce({si}.qty_other, 0)"
+
+# Catalog items in stock that no single product of ours points at (a kit that uses the item does not count as its product).
+_NOT_A_PRODUCT_SQL = f"""
+    select s.supplier, s.sku, s.name, {_ITEM_STOCK.format(si='s')} as stock, count(*) over () as n_all
+    from supplier_items s
+    where s.active and {_ITEM_STOCK.format(si='s')} > 0
+      and not exists (select 1 from supplier_product_links l join products p on p.id = l.product_id
+                      where l.supplier = s.supplier and l.supplier_sku = s.sku)
+      and not exists (select 1 from product_kit_parts k where k.supplier_item_id = s.id
+                      and (select count(*) from product_kit_parts z where z.product_id = k.product_id) = 1)
+    order by s.supplier, s.sku limit 500
+"""
+
+# Products whose every part the distributor can supply, with no eBay listing at all (an ended one counts as a listing).
+_NO_EBAY_SQL = f"""
+    select p.id, p.sku_display as sku, p.title, count(*) over () as n_all
+    from products p
+    where exists (select 1 from product_kit_parts k where k.product_id = p.id)
+      and not exists (select 1 from product_kit_parts k
+                      left join supplier_items si on si.id = k.supplier_item_id and si.active
+                      where k.product_id = p.id
+                        and {_ITEM_STOCK.format(si='si')} < greatest(coalesce(k.quantity, 1), 1))
+      and not exists (select 1 from channel_listings cl join ebay_accounts a on lower(a.store) = lower(cl.store)
+                      where cl.product_id = p.id)
+    order by p.sku_display nulls last, p.id limit 500
+"""
+
+
+def _not_on_website(db: Session) -> Optional[dict]:
+    rows = db.execute(text(_NOT_A_PRODUCT_SQL)).all()
+    if not rows:
+        return None
+    items = [
+        {"label": f"{r.sku} · {r.name or ''}", "text": f"the distributor has {int(r.stock)}",
+         "href": "/admin/distributors/autodist" if r.supplier == SUPPLIER else "/admin/distributors"}
+        for r in rows
+    ]
+    n = int(rows[0].n_all)
+    a = _alert(
+        "not_on_website", "info", f"{n:,} part{'s' if n != 1 else ''} in stock at the distributor that {'are' if n != 1 else 'is'} not a website product",
+        "Catalog parts the distributor has that no product of ours has been made from.", "/admin/distributors", items,
+    )
+    a["more"] = max(0, n - len(a["items"]))
+    return a
+
+
+def _no_ebay_listing(db: Session) -> Optional[dict]:
+    rows = db.execute(text(_NO_EBAY_SQL)).all()
+    if not rows:
+        return None
+    items = [
+        {"label": (r.sku or "") + (" · " + r.title if r.title else ""), "text": "no eBay listing", "href": f"/admin/products/{r.id}"}
+        for r in rows
+    ]
+    n = int(rows[0].n_all)
+    a = _alert(
+        "no_ebay_listing", "notice", f"{n:,} website product{'s' if n != 1 else ''} the distributor has in stock with no eBay listing",
+        "The distributor has enough of every part, and the product has never been listed on eBay.", "/admin/products", items,
+    )
+    a["more"] = max(0, n - len(a["items"]))
+    return a
+
+
+CHECKS = (_urgent_orders, _dropship_problems, _dropship_health, _kit_parts_low, _alternatives_low, _feed_stale, _qty_push_failed, _label_differs, _label_blank, _ended_in_stock, _guard_rail_holds, _no_ebay_listing, _not_on_website)
 
 
 _CACHE: dict = {"at": 0.0, "value": None}
