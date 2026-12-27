@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, errMsg } from "../../../lib/adminApi";
 import { getSupabase } from "../../../lib/supabase";
+import ClearableInput from "../../../components/admin/ClearableInput";
 import { Badge, Notice, btnCls, btn2Cls, inputCls } from "../../../components/admin/ui";
 
 type Row = { id: number; product_id: number; origin: string; verdict: string | null; name: string; sku: string; items: number };
@@ -57,7 +58,8 @@ function ProductSearch({ label, value, onPick }: { label: string; value: Found |
     <div className="min-w-0 space-y-2">
       <div className="text-sm font-medium">{label}</div>
       <div className="flex gap-2">
-        <input className={inputCls + " w-full"} placeholder="Product id, SKU or part #" value={q}
+        <ClearableInput className={inputCls + " w-full"} placeholder="Product id, SKU or part #" value={q}
+          onClear={() => { setQ(""); setList(null); setError(""); onPick(null); }}
           onChange={(e) => { setQ(e.target.value); setList(null); onPick(null); }} onKeyDown={(e) => e.key === "Enter" && search()} />
         <button type="button" className={btn2Cls + " shrink-0"} disabled={!q.trim()} onClick={search}>Find</button>
       </div>
