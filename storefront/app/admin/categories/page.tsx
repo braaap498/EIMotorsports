@@ -64,7 +64,7 @@ export default function CategoriesPage() {
     }
     const out: { cat: Cat; depth: number }[] = [];
     const walk = (parent: number | null, depth: number) => {
-      for (const c of (kids.get(parent) || []).sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name))) {
+      for (const c of (kids.get(parent) || []).sort((a, b) => (parent === null ? a.sort_order - b.sort_order : 0) || a.name.localeCompare(b.name))) {
         out.push({ cat: c, depth });
         walk(c.id, depth + 1);
       }

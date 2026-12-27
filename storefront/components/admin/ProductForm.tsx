@@ -84,7 +84,9 @@ function orderCategories(cats: Cat[]): { cat: Cat; depth: number }[] {
   });
   const out: { cat: Cat; depth: number }[] = [];
   const walk = (parent: number | null, depth: number) => {
-    (byParent.get(parent) ?? []).forEach((c) => {
+    const kids = [...(byParent.get(parent) ?? [])];
+    if (parent !== null) kids.sort((a, b) => a.name.localeCompare(b.name)); // nested ones A to Z
+    kids.forEach((c) => {
       out.push({ cat: c, depth });
       walk(c.id, depth + 1);
     });

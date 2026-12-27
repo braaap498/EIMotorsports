@@ -40,6 +40,7 @@ type Cat = {
 type Node = Cat & { children: Node[]; total: number };
 
 const bySort = (a: Cat, b: Cat) => a.sort_order - b.sort_order || a.name.localeCompare(b.name);
+const byName = (a: Cat, b: Cat) => a.name.localeCompare(b.name); // everything under a top category is A to Z
 
 function buildTree(all: Cat[]): Node[] {
   const byParent = new Map<number | null, Cat[]>();
@@ -50,7 +51,7 @@ function buildTree(all: Cat[]): Node[] {
   }
   const hasCounts = all.some((c) => typeof c.product_count === "number");
   const make = (c: Cat): Node => {
-    const kids = (byParent.get(c.id) ?? []).sort(bySort).map(make);
+    const kids = (byParent.get(c.id) ?? []).sort(byName).map(make);
     const children = hasCounts ? kids.filter((k) => k.total > 0) : kids;
     const total = (c.product_count ?? 0) + children.reduce((s, k) => s + k.total, 0);
     return { ...c, children, total };
