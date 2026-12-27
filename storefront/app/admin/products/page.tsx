@@ -10,7 +10,7 @@ import { Badge, Field, Notice, Pager, btnCls, inputCls } from "../../../componen
 import { useAccess } from "../../../components/admin/AdminAccess";
 import { MODE_OPTIONS, STATUS_LABEL, type FitmentMode, type FitmentStatus } from "../../../lib/fitmentMode";
 import { saveNav } from "../../../lib/listNav";
-import { loadSaved, saveSaved } from "../../../lib/savedState";
+import { clearSaved, loadSaved, saveSaved } from "../../../lib/savedState";
 
 type DeletePreview = {
   requested: number;
@@ -90,7 +90,9 @@ function orderCategories(cats: Cat[]): { cat: Cat; depth: number }[] {
   });
   const out: { cat: Cat; depth: number }[] = [];
   const walk = (parent: number | null, depth: number) => {
-    (byParent.get(parent) ?? []).forEach((c) => {
+    const kids = [...(byParent.get(parent) ?? [])];
+    if (parent !== null) kids.sort((a, b) => a.name.localeCompare(b.name)); // nested ones A to Z; top level keeps its own order
+    kids.forEach((c) => {
       out.push({ cat: c, depth });
       walk(c.id, depth + 1);
     });
@@ -193,6 +195,14 @@ export default function ProductsPage() {
       setOffset(0);
     }
     setReady(true);
+  }, []);
+
+  // Refreshing (or leaving the site from) this page forgets the saved filters.
+  // Moving between admin pages does not fire "pagehide", so those still remember them.
+  useEffect(() => {
+    const forget = () => clearSaved("products");
+    window.addEventListener("pagehide", forget);
+    return () => window.removeEventListener("pagehide", forget);
   }, []);
 
   useEffect(() => {

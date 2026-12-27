@@ -19,3 +19,11 @@ export function saveSaved(key: string, value: unknown): void {
     /* storage full or unavailable: the screen just starts fresh next time */
   }
 }
+
+export function clearSaved(key: string): void {
+  try {
+    sessionStorage.removeItem(k(key));
+  } catch {
+    /* storage unavailable: there is nothing saved to clear */
+  }
+}
