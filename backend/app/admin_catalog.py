@@ -251,11 +251,13 @@ def list_models(
     type_id: Optional[int] = None,
     untyped: bool = False,
     q: Optional[str] = None,
+    model_id: Optional[int] = None,  # one model and its submodels
     limit: int = Query(50, le=200),
     offset: int = 0,
     db: Session = Depends(get_db),
 ):
     params = {
+        "model_id": model_id,
         "make_id": make_id,
         "type_id": type_id,
         "untyped": untyped,
@@ -268,6 +270,7 @@ def list_models(
           and (cast(:type_id as bigint) is null or vm.vehicle_type_id = cast(:type_id as bigint))
           and (not :untyped or vm.vehicle_type_id is null)
           and (cast(:like as text) is null or vm.name ilike cast(:like as text))
+          and (cast(:model_id as bigint) is null or vm.id = cast(:model_id as bigint) or vm.parent_model_id = cast(:model_id as bigint))
     """
     total = db.execute(text(f"select count(*) from vehicle_models vm {where}"), params).scalar()
     rows = db.execute(

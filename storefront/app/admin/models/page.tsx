@@ -493,6 +493,8 @@ export default function ModelsPage() {
   const [makeId, setMakeId] = useState("");
   const [typeId, setTypeId] = useState("");
   const [untyped, setUntyped] = useState(false);
+  const [modelId, setModelId] = useState("");
+  const [modelOpts, setModelOpts] = useState<ModelRow[]>([]); // the Model dropdown: what the make, type and search leave
   const [qInput, setQInput] = useState("");
   const [q, setQ] = useState("");
   const [offset, setOffset] = useState(0);
@@ -506,10 +508,11 @@ export default function ModelsPage() {
 
   // ?untyped=1 (from the dashboard) pre-ticks "Needs a type".
   useEffect(() => {
-    const saved = loadSaved<{ makeId: string; typeId: string; untyped: boolean; q: string; offset: number }>("models");
+    const saved = loadSaved<{ makeId: string; typeId: string; modelId?: string; untyped: boolean; q: string; offset: number }>("models");
     if (saved) {
       setMakeId(saved.makeId);
       setTypeId(saved.typeId);
+      setModelId(saved.modelId ?? "");
       setUntyped(saved.untyped);
       setQInput(saved.q);
       setQ(saved.q);
@@ -525,8 +528,8 @@ export default function ModelsPage() {
   }, []);
 
   useEffect(() => {
-    if (ready) saveSaved("models", { makeId, typeId, untyped, q, offset });
-  }, [ready, makeId, typeId, untyped, q, offset]);
+    if (ready) saveSaved("models", { makeId, typeId, modelId, untyped, q, offset });
+  }, [ready, makeId, typeId, modelId, untyped, q, offset]);
 
   const load = useCallback(() => {
     if (!ready) return;
@@ -535,14 +538,51 @@ export default function ModelsPage() {
     if (typeId) p.set("type_id", typeId);
     if (untyped) p.set("untyped", "true");
     if (q) p.set("q", q);
+    if (modelId) p.set("model_id", modelId);
     api<ModelsResp>(`/models?${p}`)
       .then((d) => {
         setData(d);
         setError("");
       })
       .catch((e) => setError(errMsg(e)));
-  }, [ready, makeId, typeId, untyped, q, offset]);
+  }, [ready, makeId, typeId, modelId, untyped, q, offset]);
   useEffect(load, [load]);
+
+  // the search filters as you type, after a short pause
+  useEffect(() => {
+    if (!ready || qInput.trim() === q) return;
+    const t = setTimeout(() => {
+      setQ(qInput.trim());
+      setModelId("");
+      setOffset(0);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [ready, qInput, q]);
+
+  // every model for the Model dropdown (200 at a time); it needs a make so the list stays usable
+  useEffect(() => {
+    if (!ready || !makeId) {
+      setModelOpts([]);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      const all: ModelRow[] = [];
+      for (;;) {
+        const p = new URLSearchParams({ make_id: makeId, limit: "200", offset: String(all.length) });
+        if (typeId) p.set("type_id", typeId);
+        if (untyped) p.set("untyped", "true");
+        if (q) p.set("q", q);
+        const r = await api<ModelsResp>(`/models?${p}`);
+        all.push(...r.items);
+        if (cancelled || r.items.length === 0 || all.length >= r.total) break;
+      }
+      if (!cancelled) setModelOpts(all);
+    })().catch((e) => setError(errMsg(e)));
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, makeId, typeId, untyped, q]);
 
   function filterChange(fn: () => void) {
     fn();
@@ -604,24 +644,30 @@ export default function ModelsPage() {
       <AddModel makes={makes} types={types} onDone={load} />
 
       <div className="flex flex-wrap items-end gap-3">
-        <Field label="Make">
-          <select className={inputCls} value={makeId} onChange={(e) => filterChange(() => setMakeId(e.target.value))}>
+        <Field label="Make" className="w-48 shrink-0">
+          <select className={inputCls} value={makeId} onChange={(e) => filterChange(() => { setMakeId(e.target.value); setModelId(""); })}>
             <option value="">All makes</option>
             {makes.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
           </select>
         </Field>
-        <Field label="Type">
-          <select className={inputCls} value={typeId} onChange={(e) => filterChange(() => setTypeId(e.target.value))}>
+        <Field label="Type" className="w-44 shrink-0">
+          <select className={inputCls} value={typeId} onChange={(e) => filterChange(() => { setTypeId(e.target.value); setModelId(""); })}>
             <option value="">All types</option>
             {types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
           </select>
         </Field>
-        <form className="flex items-end gap-2" onSubmit={(e) => { e.preventDefault(); filterChange(() => setQ(qInput.trim())); }}>
-          <Field label="Search"><ClearableInput className={inputCls} value={qInput} onChange={(e) => setQInput(e.target.value)} placeholder="Model name" onClear={() => { setQInput(""); filterChange(() => setQ("")); }} /></Field>
+        <Field label="Model" className="w-64 shrink-0">
+          <select className={inputCls} value={modelId} disabled={!makeId} onChange={(e) => filterChange(() => setModelId(e.target.value))}>
+            <option value="">{makeId ? "All models" : "Choose a make first"}</option>
+            {modelOpts.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+          </select>
+        </Field>
+        <form className="flex items-end gap-2" onSubmit={(e) => { e.preventDefault(); filterChange(() => { setQ(qInput.trim()); setModelId(""); }); }}>
+          <Field label="Search" className="w-56 shrink-0"><ClearableInput className={inputCls} value={qInput} onChange={(e) => setQInput(e.target.value)} placeholder="Model name" onClear={() => { setQInput(""); filterChange(() => setQ("")); }} /></Field>
           <button className={btn2Cls}>Search</button>
         </form>
         <label className="flex items-center gap-2 pb-2 text-sm">
-          <input type="checkbox" checked={untyped} onChange={(e) => filterChange(() => setUntyped(e.target.checked))} />
+          <input type="checkbox" checked={untyped} onChange={(e) => filterChange(() => { setUntyped(e.target.checked); setModelId(""); })} />
           Needs a type
         </label>
       </div>
