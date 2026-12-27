@@ -36,7 +36,7 @@ from app.kits import KitPartIn, catalog_photos_for_product, mpn_locked, parts_mp
 from app.part_types import canonical_part_type
 from app.skus import PLACEHOLDER_SKU, SKU_PREFIX, clean_ebay_item_id, shelf_code_for
 from app.sanitize import clean_description
-from app.stock import shelf_sql
+from app.stock import shelf_sql, total_sql
 
 # No prefix here: main.py mounts this inside admin_router, which supplies
 # "/admin" and the staff check. require_route_access then makes each route
@@ -1063,7 +1063,7 @@ _PRODUCT_SORTS = {
     "custom_label_sku": "p.custom_label_sku",
     "title": "lower(p.title)",
     "list_price": "p.list_price",
-    "quantity_on_hand": shelf_sql("p"),  # a kit: counted from its parts, as shown in the list
+    "quantity_on_hand": total_sql("p"),  # the Qty column: our shelf plus the distributor
     "fitment_count": "(select count(distinct v2.model_id) from product_fitment pf2 join vehicles v2 on v2.id = pf2.vehicle_id where pf2.product_id = p.id)",
     "is_published": "p.is_published",
 }
@@ -1234,7 +1234,7 @@ def list_products(
         text(
             f"""
             {_CATEGORY_TREE}
-            select p.id, p.sku as sku, p.custom_label_sku, p.ebay_item_id, p.title, p.slug, p.list_price, {shelf_sql("p")} as quantity_on_hand,
+            select p.id, p.sku as sku, p.custom_label_sku, p.ebay_item_id, p.title, p.slug, p.list_price, {shelf_sql("p")} as quantity_on_hand, {total_sql("p")} as total_qty,
                    p.category_id, p.is_published, p.is_active, p.is_universal,
                    p.universal_in_vehicle_search, p.fitment_exempt,
                    (select ph.image_key from product_photos ph where ph.product_id = p.id and not coalesce(ph.hidden, false) order by ph.is_primary desc, ph.sort_order, ph.id limit 1) as _photo_key,

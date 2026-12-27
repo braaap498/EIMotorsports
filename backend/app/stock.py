@@ -115,7 +115,7 @@ def _alt_units_sql(k: str, p: str, excl: str | None = None, aside=None) -> str:
     )
 
 
-def kit_shelf_sql(p: str = "p", free: bool = False) -> str:
+def kit_shelf_sql(p: str = "p", free: bool = False, extra: str = "0") -> str:
     """SQL: how many complete kits OUR OWN shelf can make for a kit (a product with two or more distributor parts). The number saved
     on the kit itself is NOT used. For each distributor part, the pieces on our shelf are counted from our own SINGLE-part products
     that are that same distributor part (their available count x pieces per product); the part with the fewest kits decides.
@@ -124,7 +124,7 @@ def kit_shelf_sql(p: str = "p", free: bool = False) -> str:
     free=True also takes off the parts promised to any kit order."""
     aside = set_aside_sql if free else direct_set_aside_sql
     return (
-        "(select coalesce(min(cast(floor(cast(coalesce(sh.units, 0) + coalesce(alt.units, 0) as numeric) / greatest(coalesce(k.quantity, 1), 1)) as integer)), 0) "
+        "(select coalesce(min(cast(floor(cast(coalesce(sh.units, 0) + coalesce(alt.units, 0) + " + extra + " as numeric) / greatest(coalesce(k.quantity, 1), 1)) as integer)), 0) "
         "from product_kit_parts k "
         "left join lateral ("
         "  select sum(greatest(0, coalesce(p2.quantity_on_hand, 0) - " + aside("p2") + ") * greatest(coalesce(k2.quantity, 1), 1)) as units "
@@ -136,6 +136,18 @@ def kit_shelf_sql(p: str = "p", free: bool = False) -> str:
         "left join lateral (" + _alt_units_sql("k", p, aside=aside) + ") alt on true "
         f"where k.product_id = {p}.id)"
     )
+
+
+def total_sql(p: str = "p") -> str:
+    """SQL: how many of product `p` there really are to be had: our shelf plus the distributor's stock, with no safety margin.
+    A kit is counted part by part (our pieces + the distributor's pieces), then the scarcest part decides."""
+    item = "(coalesce(si.qty_indiana, 0) + coalesce(si.qty_nevada, 0) + coalesce(si.qty_other, 0))"
+    on_line = f"coalesce((select {item} from supplier_items si where si.id = k.supplier_item_id and si.active), 0)"
+    single = (
+        f"coalesce({p}.quantity_on_hand, 0) + coalesce((select cast(floor(cast({item} as numeric) / greatest(coalesce(k.quantity, 1), 1)) as integer) "
+        f"from product_kit_parts k join supplier_items si on si.id = k.supplier_item_id and si.active where k.product_id = {p}.id limit 1), 0)"
+    )
+    return f"(case when {_is_kit_sql(p)} then {kit_shelf_sql(p, extra=on_line)} else {single} end)"
 
 
 def _is_kit_sql(p: str = "p") -> str:

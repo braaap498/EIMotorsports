@@ -28,6 +28,7 @@ type Row = {
   slug: string;
   list_price: number | string | null;
   quantity_on_hand: number;
+  total_qty: number; // our shelf plus the distributor, no safety margin
   is_published: boolean;
   is_active: boolean;
   is_universal: boolean;
@@ -750,7 +751,7 @@ export default function ProductsPage() {
                   </div>
                 </td>
                 <td className="px-3 py-2">{p.list_price != null ? Number(p.list_price).toFixed(2) : "—"}</td>
-                <td className="px-3 py-2">{p.quantity_on_hand}</td>
+                <td className="px-3 py-2" title={`Our shelf: ${p.quantity_on_hand}`}>{p.total_qty}</td>
                 <td className="px-3 py-2">
                   <FitmentCell p={p} />
                 </td>
