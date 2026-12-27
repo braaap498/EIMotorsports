@@ -84,6 +84,7 @@ function ProductSearch({ label, value, onPick }: { label: string; value: Found |
 function CopyFitment() {
   const [from, setFrom] = useState<Found | null>(null);
   const [to, setTo] = useState<Found | null>(null);
+  const [toRound, setToRound] = useState(0); // a new number empties the "Copy to" box
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ kind: "success" | "error"; text: string } | null>(null);
   const copy = async () => {
@@ -92,7 +93,8 @@ function CopyFitment() {
     setResult(null);
     try {
       const r = await api<{ added: number; already_had: number }>(`/fitment-research/products/${to.id}/copy-from/${from.id}`, { method: "POST" });
-      setTo({ ...to, fitment_rows: to.fitment_rows + r.added });
+      setTo(null); // cleared, ready for the next destination; the source stays
+      setToRound((n) => n + 1);
       setResult({ kind: "success", text: `${r.added} vehicles added to ${to.sku}${r.already_had ? `; it already had ${r.already_had}` : ""}.` });
     } catch (e) {
       setResult({ kind: "error", text: errMsg(e) });
@@ -106,7 +108,7 @@ function CopyFitment() {
       <p className="text-xs text-gray-500">Adds the source product&apos;s vehicles to the destination. Nothing the destination already has is removed.</p>
       <div className="grid gap-4 md:grid-cols-2">
         <ProductSearch label="Copy from" value={from} onPick={(p) => { setFrom(p); setResult(null); }} />
-        <ProductSearch label="Copy to" value={to} onPick={(p) => { setTo(p); setResult(null); }} />
+        <ProductSearch key={toRound} label="Copy to" value={to} onPick={(p) => { setTo(p); setResult(null); }} />
       </div>
       {from && from.fitment_rows === 0 && <p className="text-sm text-amber-700">The source product has no vehicles to copy.</p>}
       {from && to && from.id === to.id && <p className="text-sm text-amber-700">Choose two different products.</p>}
