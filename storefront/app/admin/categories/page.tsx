@@ -1,343 +1,298 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
 import { api, errMsg } from "../../../lib/adminApi";
-import { Badge, Field, Notice, btnCls, btn2Cls, dangerCls, inputCls } from "../../../components/admin/ui";
+import { Badge, Notice, btnCls, btn2Cls, dangerCls, inputCls } from "../../../components/admin/ui";
 
-type Cat = { id: number; parent_id: number | null; name: string; slug: string | null; sort_order: number; products: number; children: number };
+type Cat = { id: number; parent_id: number | null; name: string; sort_order: number; products: number; children: number };
+type PType = { id: number; name: string; products: number; category_ids: number[] };
+type AddResult = { matched: boolean; item?: { name: string }; similar?: { name: string }[] };
+type Run = (job: () => Promise<string>) => Promise<boolean>;
+type Opt = { id: number; label: string };
 
-export default function CategoriesPage() {
-  const [cats, setCats] = useState<Cat[]>([]);
-  const [loaded, setLoaded] = useState(false);
-  const [q, setQ] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<{ kind: "error" | "success"; text: string } | null>(null);
+const s = (n: number, word = "product") => `${n} ${word}${n === 1 ? "" : "s"}`;
+const box = "space-y-3 rounded-lg border border-gray-200 bg-white p-4";
 
-  // add
-  const [newName, setNewName] = useState("");
-  const [newParent, setNewParent] = useState("");
-
-  // edit
-  const [editId, setEditId] = useState<number | null>(null);
-  const [editName, setEditName] = useState("");
-  const [editParent, setEditParent] = useState("");
-  const [editOrder, setEditOrder] = useState("0");
-
-  const load = useCallback(async () => {
-    try {
-      const r = await api<{ items: Cat[] }>("/category-manage");
-      setCats(r.items);
-    } catch (e) {
-      setMsg({ kind: "error", text: errMsg(e) });
-    } finally {
-      setLoaded(true);
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const byId = useMemo(() => new Map(cats.map((c) => [c.id, c])), [cats]);
-
-  const path = useCallback(
-    (id: number): string => {
-      const out: string[] = [];
-      let c = byId.get(id);
-      let guard = 0;
-      while (c && guard++ < 10) {
-        out.unshift(c.name);
-        c = c.parent_id ? byId.get(c.parent_id) : undefined;
-      }
-      return out.join(" > ");
-    },
-    [byId],
+function Pick({ label, options, onPick, disabled }: { label: string; options: Opt[]; onPick: (id: number) => void; disabled: boolean }) {
+  return (
+    <select className={`${inputCls} !w-auto max-w-full text-xs`} value="" disabled={disabled} aria-label={label} onChange={(e) => e.target.value && onPick(Number(e.target.value))}>
+      <option value="">{label}</option>
+      {options.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+    </select>
   );
+}
 
-  // Tree order: each category right under its parent, siblings by sort order.
-  const ordered = useMemo(() => {
-    const kids = new Map<number | null, Cat[]>();
-    for (const c of cats) {
-      const k = c.parent_id && byId.has(c.parent_id) ? c.parent_id : null;
-      kids.set(k, [...(kids.get(k) || []), c]);
-    }
-    const out: { cat: Cat; depth: number }[] = [];
-    const walk = (parent: number | null, depth: number) => {
-      for (const c of (kids.get(parent) || []).sort((a, b) => (parent === null ? a.sort_order - b.sort_order : 0) || a.name.localeCompare(b.name))) {
-        out.push({ cat: c, depth });
-        walk(c.id, depth + 1);
-      }
-    };
-    walk(null, 0);
-    return out;
-  }, [cats, byId]);
+// A name box with an Add button. The box empties when the add works.
+function AddBox({ placeholder, button, busy, onAdd }: { placeholder: string; button: string; busy: boolean; onAdd: (name: string) => Promise<boolean> }) {
+  const [name, setName] = useState("");
+  return (
+    <form className="flex gap-2" onSubmit={async (e) => { e.preventDefault(); if (name.trim() && (await onAdd(name.trim()))) setName(""); }}>
+      <input className={inputCls + " min-w-0 flex-1"} placeholder={placeholder} value={name} maxLength={80} onChange={(e) => setName(e.target.value)} />
+      <button className={btnCls + " shrink-0"} disabled={busy || !name.trim()}>{button}</button>
+    </form>
+  );
+}
 
-  const shown = ordered.filter(({ cat }) => !q.trim() || path(cat.id).toLowerCase().includes(q.trim().toLowerCase()));
-
-  // Parents offered when moving: not the category itself or anything under it.
-  function parentChoices(id: number) {
-    const bad = new Set<number>([id]);
-    let grew = true;
-    while (grew) {
-      grew = false;
-      for (const c of cats) {
-        if (c.parent_id && bad.has(c.parent_id) && !bad.has(c.id)) {
-          bad.add(c.id);
-          grew = true;
-        }
-      }
-    }
-    return cats
-      .filter((c) => !bad.has(c.id))
-      .map((c) => ({ id: c.id, label: path(c.id) }))
-      .sort((a, b) => a.label.localeCompare(b.label));
+function AddType({ catId, busy, run }: { catId: number | null; busy: boolean; run: Run }) {
+  const [similar, setSimilar] = useState<{ name: string; wanted: string } | null>(null);
+  async function add(name: string, force = false) {
+    let added = false;
+    await run(async () => {
+      const r = await api<AddResult>("/part-types", { method: "POST", body: { name, category_id: catId, force } });
+      added = !!r.item;
+      setSimilar(r.item ? null : { name: (r.similar ?? []).map((x) => x.name).join(", "), wanted: name });
+      if (!r.item) return "";
+      return r.matched ? `"${r.item.name}" was already on the list, so nothing new was added.` : `"${r.item.name}" added.`;
+    });
+    return added;
   }
+  return (
+    <div className="space-y-1">
+      <AddBox placeholder="New part type name" button="Add part type" busy={busy} onAdd={(n) => add(n)} />
+      {similar && (
+        <p className="text-xs">
+          Similar already listed: {similar.name}.{" "}
+          <button type="button" className="font-semibold underline" disabled={busy} onClick={() => void add(similar.wanted, true)}>Add “{similar.wanted}” anyway</button>
+        </p>
+      )}
+    </div>
+  );
+}
 
-  const allChoices = useMemo(() => cats.map((c) => ({ id: c.id, label: path(c.id) })).sort((a, b) => a.label.localeCompare(b.label)), [cats, path]);
+function TypeRow({ t, types, cats, here, path, busy, run }: { t: PType; types: PType[]; cats: Opt[]; here: number | null; path: (id: number) => string; busy: boolean; run: Run }) {
+  const [edit, setEdit] = useState<string | null>(null);
 
-  async function add() {
-    const name = newName.trim();
-    if (!name) return;
-    setBusy(true);
-    setMsg(null);
-    try {
-      await api("/category-manage", { method: "POST", body: { name, parent_id: newParent ? Number(newParent) : null } });
-      setMsg({ kind: "success", text: `"${name}" added.` });
-      setNewName("");
-      await load();
-    } catch (e) {
-      setMsg({ kind: "error", text: errMsg(e) });
-    } finally {
-      setBusy(false);
-    }
+  async function rename() {
+    const name = (edit ?? "").trim();
+    if (!name || name === t.name) return setEdit(null);
+    if (t.products > 0 && !confirm(`Rename "${t.name}" to "${name}"?\n\n${s(t.products)} will show the new name.`)) return;
+    const ok = await run(async () => {
+      const r = await api<{ products_changed: number }>(`/part-types/${t.id}`, { method: "PATCH", body: { name } });
+      return `Renamed to "${name}". ${s(r.products_changed)} updated.`;
+    });
+    if (ok) setEdit(null);
   }
-
-  function startEdit(c: Cat) {
-    setEditId(c.id);
-    setEditName(c.name);
-    setEditParent(c.parent_id ? String(c.parent_id) : "");
-    setEditOrder(String(c.sort_order));
-    setMsg(null);
+  function merge(id: number) {
+    const into = types.find((x) => x.id === id);
+    if (!into || !confirm(`Merge "${t.name}" into "${into.name}"?\n\n${s(t.products)} will change to "${into.name}", its categories are added to "${into.name}", and "${t.name}" is removed. This cannot be undone.`)) return;
+    void run(async () => {
+      const r = await api<{ products_moved: number }>(`/part-types/${t.id}/merge`, { method: "POST", body: { into_id: id } });
+      return `Merged "${t.name}" into "${into.name}". ${s(r.products_moved)} updated.`;
+    });
   }
-
-  async function save(c: Cat) {
-    const name = editName.trim();
-    if (!name) return;
-    const parent = editParent ? Number(editParent) : null;
-    const moved = parent !== c.parent_id;
-    if (moved && c.products > 0 && !confirm(`Move "${c.name}" ${parent ? `under "${path(parent)}"` : "to the top level"}?\n\nIts ${c.products} product${c.products === 1 ? "" : "s"} move with it, and it will show in a new place on the storefront menu.`)) return;
-    setBusy(true);
-    setMsg(null);
-    try {
-      await api(`/category-manage/${c.id}`, {
-        method: "PATCH",
-        body: { name, move: moved, parent_id: moved ? parent : null, sort_order: Number.isFinite(Number(editOrder)) ? Math.trunc(Number(editOrder)) : c.sort_order },
-      });
-      setMsg({ kind: "success", text: `Saved "${name}".` });
-      setEditId(null);
-      await load();
-    } catch (e) {
-      setMsg({ kind: "error", text: errMsg(e) });
-    } finally {
-      setBusy(false);
-    }
+  function unlink(catId: number) {
+    const last = t.category_ids.length === 1 ? "\n\nThis is its only category, so it will then show under every category." : "";
+    if (!confirm(`Stop listing "${t.name}" under "${path(catId)}"?\n\nProducts keep their part type.${last}`)) return;
+    void run(async () => {
+      await api(`/part-types/${t.id}/link/${catId}`, { method: "DELETE" });
+      return `"${t.name}" is no longer listed under "${path(catId)}".`;
+    });
   }
-
-  async function remove(c: Cat) {
-    if (!confirm(`Delete the category "${path(c.id)}"? This cannot be undone.`)) return;
-    setBusy(true);
-    setMsg(null);
-    try {
-      await api(`/category-manage/${c.id}`, { method: "DELETE" });
-      setMsg({ kind: "success", text: `Deleted "${c.name}".` });
-      setEditId(null);
-      await load();
-    } catch (e) {
-      setMsg({ kind: "error", text: errMsg(e) });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function mergeInto(c: Cat, intoId: string) {
-    if (!intoId) return;
-    const into = byId.get(Number(intoId));
-    if (!into) return;
-    if (
-      !confirm(
-        `Merge "${path(c.id)}" into "${path(into.id)}"?\n\nIts ${c.products} product${c.products === 1 ? "" : "s"} and ${c.children} sub-categor${c.children === 1 ? "y" : "ies"} move to "${path(into.id)}", the part types listed under it are listed there too, and "${c.name}" is deleted. Its storefront address will stop working. This cannot be undone.`,
-      )
-    )
-      return;
-    setBusy(true);
-    setMsg(null);
-    try {
-      const r = await api<{ products_moved: number; subcategories_moved: number }>(`/category-manage/${c.id}/merge`, { method: "POST", body: { into_id: into.id } });
-      setMsg({ kind: "success", text: `Merged "${c.name}" into "${path(into.id)}": ${r.products_moved} product${r.products_moved === 1 ? "" : "s"} and ${r.subcategories_moved} sub-categor${r.subcategories_moved === 1 ? "y" : "ies"} moved.` });
-      setEditId(null);
-      await load();
-    } catch (e) {
-      setMsg({ kind: "error", text: errMsg(e) });
-    } finally {
-      setBusy(false);
-    }
+  function remove() {
+    if (!confirm(`Delete the part type "${t.name}"? This cannot be undone.`)) return;
+    void run(async () => { await api(`/part-types/${t.id}`, { method: "DELETE" }); return `Deleted "${t.name}".`; });
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h1 className="text-2xl font-semibold">Categories</h1>
-        <div className="flex gap-4 text-sm">
-          <Link href="/admin/part-types" className="underline">
-            Edit part types
-          </Link>
-          <Link href="/admin/products" className="underline">
-            Back to products
-          </Link>
-        </div>
+    <li className="space-y-2 py-3">
+      <div className="flex flex-wrap items-center gap-2">
+        {edit === null ? (
+          <>
+            <span className="mr-auto text-sm font-medium">{t.name} <span className="font-normal text-gray-400">{s(t.products)}</span></span>
+            <button type="button" className={btn2Cls} disabled={busy} onClick={() => setEdit(t.name)}>Rename</button>
+          </>
+        ) : (
+          <>
+            <input className={inputCls + " mr-auto"} autoFocus value={edit} maxLength={80} onChange={(e) => setEdit(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") void rename(); if (e.key === "Escape") setEdit(null); }} />
+            <button type="button" className={btnCls} disabled={busy} onClick={() => void rename()}>Save</button>
+            <button type="button" className="text-xs underline" onClick={() => setEdit(null)}>Cancel</button>
+          </>
+        )}
+        <Pick label="Merge into…" disabled={busy} onPick={merge} options={types.filter((x) => x.id !== t.id).map((x) => ({ id: x.id, label: x.name }))} />
+        {here !== null && <button type="button" className={btn2Cls} disabled={busy} onClick={() => unlink(here)}>Remove from this category</button>}
+        {t.products === 0 && <button type="button" className={dangerCls} disabled={busy} onClick={remove}>Delete</button>}
       </div>
-      <p className="text-sm text-gray-600">
-        The category tree that products are filed under and the storefront menu is built from. Renaming or moving a category keeps its products and its
-        web address. A category can only be deleted when it is empty: to remove one that still has products or sub-categories, open it with Edit and merge it into another category.
-      </p>
-      {msg && <Notice kind={msg.kind}>{msg.text}</Notice>}
-
-      <form
-        className="space-y-3 rounded-lg border border-gray-200 bg-white p-4"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void add();
-        }}
-      >
-        <h2 className="font-semibold">Add a category</h2>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Name">
-            <input className={inputCls} value={newName} maxLength={80} onChange={(e) => setNewName(e.target.value)} />
-          </Field>
-          <Field label="Under">
-            <select className={inputCls} value={newParent} onChange={(e) => setNewParent(e.target.value)}>
-              <option value="">Top level</option>
-              {allChoices.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.label}
-                </option>
-              ))}
-            </select>
-          </Field>
+      {here === null && (
+        <div className="flex flex-wrap items-center gap-2">
+          {t.category_ids.length === 0 && <Badge tone="amber">shows under every category</Badge>}
+          {t.category_ids.map((id) => (
+            <span key={id} className="inline-flex items-center">
+              <Badge>{path(id)}</Badge>
+              <button type="button" className="px-1 text-xs text-gray-500" disabled={busy} aria-label={`Stop listing under ${path(id)}`} onClick={() => unlink(id)}>✕</button>
+            </span>
+          ))}
+          <Pick label="List under another category…" disabled={busy} options={cats.filter((c) => !t.category_ids.includes(c.id))}
+            onPick={(id) => void run(async () => { await api(`/part-types/${t.id}/link`, { method: "POST", body: { category_id: id } }); return `"${t.name}" listed under "${path(id)}".`; })} />
         </div>
-        <button className={btnCls} disabled={busy || !newName.trim()}>
-          Add category
-        </button>
-      </form>
+      )}
+    </li>
+  );
+}
 
-      <div className="flex flex-wrap items-end gap-3">
-        <Field label="Search">
-          <input className={inputCls} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Category name" />
-        </Field>
-        <span className="pb-2 text-sm text-gray-500">{loaded ? `${shown.length} of ${cats.length}` : "Loading…"}</span>
+// Rename, move, merge and delete for the chosen category.
+function CatEditor({ c, options, path, busy, run }: { c: Cat; options: Opt[]; path: (id: number) => string; busy: boolean; run: Run }) {
+  const [name, setName] = useState(c.name);
+  const [parent, setParent] = useState(c.parent_id ? String(c.parent_id) : "");
+  const [order, setOrder] = useState(String(c.sort_order));
+
+  function save() {
+    const to = parent ? Number(parent) : null;
+    const move = to !== c.parent_id;
+    if (move && c.products > 0 && !confirm(`Move "${c.name}" ${to ? `under "${path(to)}"` : "to the top level"}?\n\nIts ${s(c.products)} move with it, and the store menu changes.`)) return;
+    const sort_order = Number.isFinite(Number(order)) ? Math.trunc(Number(order)) : c.sort_order;
+    void run(async () => {
+      await api(`/category-manage/${c.id}`, { method: "PATCH", body: { name: name.trim(), move, parent_id: move ? to : null, sort_order } });
+      return `Saved "${name.trim()}".`;
+    });
+  }
+  function merge(id: number) {
+    if (!confirm(`Merge "${path(c.id)}" into "${path(id)}"?\n\nIts ${s(c.products)}, ${c.children} sub-categories and part types move there, and "${c.name}" is deleted. Its store address will stop working. This cannot be undone.`)) return;
+    void run(async () => {
+      const r = await api<{ products_moved: number; subcategories_moved: number }>(`/category-manage/${c.id}/merge`, { method: "POST", body: { into_id: id } });
+      return `Merged "${c.name}": ${s(r.products_moved)} and ${r.subcategories_moved} sub-categories moved.`;
+    });
+  }
+  function remove() {
+    if (!confirm(`Delete the category "${path(c.id)}"? This cannot be undone.`)) return;
+    void run(async () => { await api(`/category-manage/${c.id}`, { method: "DELETE" }); return `Deleted "${c.name}".`; });
+  }
+
+  return (
+    <div className={box}>
+      <h2 className="text-lg font-semibold">{path(c.id)}</h2>
+      <p className="text-xs text-gray-500">{s(c.products)}, {c.children} sub-categories</p>
+      <div className="flex flex-wrap items-end gap-3 text-xs">
+        <label>Name<input className={inputCls + " block"} value={name} maxLength={80} onChange={(e) => setName(e.target.value)} /></label>
+        <label>Sits under
+          <select className={inputCls + " block max-w-full"} value={parent} onChange={(e) => setParent(e.target.value)}>
+            <option value="">Top level</option>
+            {options.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+          </select>
+        </label>
+        {c.parent_id === null && <label>Menu position<input type="number" className={inputCls + " block !w-24"} value={order} onChange={(e) => setOrder(e.target.value)} /></label>}
+        <button type="button" className={btnCls} disabled={busy || !name.trim()} onClick={save}>Save changes</button>
       </div>
+      <div className="flex flex-wrap items-center gap-2 border-t pt-3 text-xs">
+        <Pick label="Merge this category into…" disabled={busy} options={options} onPick={merge} />
+        {c.products === 0 && c.children === 0
+          ? <button type="button" className={dangerCls} disabled={busy} onClick={remove}>Delete category</button>
+          : <span className="text-gray-500">To delete it, merge it first (it still has products or sub-categories).</span>}
+      </div>
+    </div>
+  );
+}
 
-      <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
-        <table className="w-full text-left text-sm">
-          <thead className="bg-gray-50 text-xs uppercase text-gray-500">
-            <tr>
-              <th className="px-3 py-2">Category</th>
-              <th className="px-3 py-2">Products</th>
-              <th className="px-3 py-2">Sub-categories</th>
-              <th className="px-3 py-2" />
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-gray-100">
-            {shown.map(({ cat: c, depth }) => (
-              <tr key={c.id} className="align-top">
-                <td className="px-3 py-2" style={{ paddingLeft: `${0.75 + (q.trim() ? 0 : depth) * 1.25}rem` }}>
-                  {editId === c.id ? (
-                    <div className="space-y-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <input
-                          className={`${inputCls} min-w-[14rem]`}
-                          value={editName}
-                          maxLength={80}
-                          autoFocus
-                          onChange={(e) => setEditName(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              e.preventDefault();
-                              void save(c);
-                            } else if (e.key === "Escape") setEditId(null);
-                          }}
-                        />
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2 text-xs">
-                        <label className="flex items-center gap-1">
-                          Under
-                          <select className={`${inputCls} !w-auto text-xs`} value={editParent} onChange={(e) => setEditParent(e.target.value)}>
-                            <option value="">Top level</option>
-                            {parentChoices(c.id).map((p) => (
-                              <option key={p.id} value={p.id}>
-                                {p.label}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                        <label className="flex items-center gap-1">
-                          Order
-                          <input className={`${inputCls} !w-20 text-xs`} type="number" value={editOrder} onChange={(e) => setEditOrder(e.target.value)} />
-                        </label>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button type="button" className={`${btnCls} !px-3 !py-1`} disabled={busy || !editName.trim()} onClick={() => void save(c)}>
-                          Save
-                        </button>
-                        <button type="button" className="text-xs underline" onClick={() => setEditId(null)}>
-                          Cancel
-                        </button>
-                        {c.products === 0 && c.children === 0 && (
-                          <button type="button" className={`${dangerCls} !px-3 !py-1 text-xs`} disabled={busy} onClick={() => void remove(c)}>
-                            Delete
-                          </button>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2 text-xs">
-                        <label className="flex items-center gap-1">
-                          Merge into
-                          <select className={`${inputCls} !w-auto text-xs`} value="" disabled={busy} onChange={(e) => void mergeInto(c, e.target.value)}>
-                            <option value="">Pick a category…</option>
-                            {parentChoices(c.id).map((p) => (
-                              <option key={p.id} value={p.id}>
-                                {p.label}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                        <span className="text-gray-500">moves its products, sub-categories and part types there, then deletes this one</span>
-                      </div>
-                    </div>
-                  ) : (
-                    <span className={depth === 0 ? "font-semibold" : "font-medium"}>{q.trim() ? path(c.id) : c.name}</span>
-                  )}
-                </td>
-                <td className="px-3 py-2">{c.products}</td>
-                <td className="px-3 py-2">{c.children > 0 ? <Badge>{c.children}</Badge> : <span className="text-gray-400">none</span>}</td>
-                <td className="whitespace-nowrap px-3 py-2 text-right">
-                  {editId !== c.id && (
-                    <button type="button" className={btn2Cls} disabled={busy} onClick={() => startEdit(c)}>
-                      Edit
-                    </button>
-                  )}
-                </td>
-              </tr>
+export default function CategoriesPage() {
+  const [cats, setCats] = useState<Cat[]>([]);
+  const [types, setTypes] = useState<PType[]>([]);
+  const [sel, setSel] = useState<number | null>(null); // null: the all part types view
+  const [q, setQ] = useState("");
+  const [tq, setTq] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ kind: "error" | "success"; text: string } | null>(null);
+
+  const load = useCallback(async () => {
+    const [c, t] = await Promise.all([api<{ items: Cat[] }>("/category-manage"), api<{ items: PType[] }>("/part-types/manage")]);
+    setCats(c.items);
+    setTypes(t.items);
+  }, []);
+  useEffect(() => { load().catch((e) => setMsg({ kind: "error", text: errMsg(e) })); }, [load]);
+
+  const run: Run = async (job) => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const text = await job();
+      await load();
+      if (text) setMsg({ kind: "success", text });
+      return true;
+    } catch (e) {
+      setMsg({ kind: "error", text: errMsg(e) });
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const byId = new Map(cats.map((c) => [c.id, c]));
+  const path = (id: number) => {
+    const out: string[] = [];
+    for (let c = byId.get(id); c && out.length < 10; c = c.parent_id ? byId.get(c.parent_id) : undefined) out.unshift(c.name);
+    return out.join(" > ") || `#${id}`;
+  };
+  // Top level by menu position, everything under it A to Z.
+  const tree: { c: Cat; depth: number }[] = [];
+  const walk = (p: number | null, depth: number) =>
+    cats.filter((c) => c.parent_id === p)
+      .sort((a, b) => (p === null ? a.sort_order - b.sort_order : 0) || a.name.localeCompare(b.name))
+      .forEach((c) => { tree.push({ c, depth }); walk(c.id, depth + 1); });
+  walk(null, 0);
+
+  const all: Opt[] = cats.map((c) => ({ id: c.id, label: path(c.id) })).sort((a, b) => a.label.localeCompare(b.label));
+  const cur = sel === null ? undefined : byId.get(sel);
+  // A category cannot move or merge into itself or anything under it.
+  const under = (id: number, top: number) => {
+    for (let c = byId.get(id), n = 0; c && n < 10; c = c.parent_id ? byId.get(c.parent_id) : undefined, n++) if (c.id === top) return true;
+    return false;
+  };
+  const find = q.trim().toLowerCase();
+  const shown = tree.filter(({ c }) => !find || path(c.id).toLowerCase().includes(find));
+  const list = cur ? types.filter((t) => t.category_ids.includes(cur.id)) : types.filter((t) => t.name.toLowerCase().includes(tq.trim().toLowerCase()));
+  const row = (on: boolean) => `block w-full rounded px-2 py-1 text-left text-sm ${on ? "bg-gray-900 text-white" : "hover:bg-gray-100"}`;
+
+  return (
+    <div className="space-y-4">
+      <h1 className="text-2xl font-semibold">Categories and part types</h1>
+      <p className="text-sm text-gray-600">Pick a category on the left to change it or its part types. Categories build the store menu; part types fill the Part type dropdown on a product.</p>
+      {msg && <div className="sticky top-2 z-10"><Notice kind={msg.kind}>{msg.text}</Notice></div>}
+      <div className="grid items-start gap-4 lg:grid-cols-[20rem_1fr]">
+        <div className={box}>
+          <AddBox placeholder="New top-level category" button="Add" busy={busy}
+            onAdd={(name) => run(async () => { await api("/category-manage", { method: "POST", body: { name, parent_id: null } }); return `"${name}" added.`; })} />
+          <button type="button" className={row(sel === null) + " font-semibold"} onClick={() => setSel(null)}>All part types ({types.length})</button>
+          <input className={inputCls + " w-full"} placeholder="Find a category" value={q} onChange={(e) => setQ(e.target.value)} />
+          <div className="max-h-[70vh] overflow-y-auto">
+            {shown.map(({ c, depth }) => (
+              <button key={c.id} type="button" className={row(sel === c.id) + (depth === 0 ? " font-semibold" : "")}
+                style={{ paddingLeft: `${0.5 + (find ? 0 : depth)}rem` }} onClick={() => setSel(c.id)}>
+                {find ? path(c.id) : c.name} <span className="text-xs opacity-60">{c.products}</span>
+              </button>
             ))}
-            {loaded && shown.length === 0 && (
-              <tr>
-                <td colSpan={4} className="px-3 py-6 text-center text-gray-500">
-                  No categories match.
-                </td>
-              </tr>
+          </div>
+        </div>
+        <div className="min-w-0 space-y-4">
+          {cur && (
+            <>
+              <CatEditor key={`${cur.id}-${cur.name}-${cur.parent_id}-${cur.sort_order}`} c={cur} options={all.filter((o) => !under(o.id, cur.id))} path={path} busy={busy} run={run} />
+              <div className={box}>
+                <h3 className="font-semibold">Add a sub-category under {cur.name}</h3>
+                <AddBox key={cur.id} placeholder="Sub-category name" button="Add sub-category" busy={busy}
+                  onAdd={(name) => run(async () => { await api("/category-manage", { method: "POST", body: { name, parent_id: cur.id } }); return `"${name}" added under "${cur.name}".`; })} />
+              </div>
+            </>
+          )}
+          <div className={box}>
+            <h3 className="font-semibold">{cur ? `Part types in ${cur.name}` : "All part types"}</h3>
+            <AddType key={sel ?? "all"} catId={cur?.id ?? null} busy={busy} run={run} />
+            {cur ? (
+              <>
+                <Pick label="Or list an existing part type here…" disabled={busy} options={types.filter((t) => !t.category_ids.includes(cur.id)).map((t) => ({ id: t.id, label: t.name }))}
+                  onPick={(id) => void run(async () => { await api(`/part-types/${id}/link`, { method: "POST", body: { category_id: cur.id } }); return `Part type listed under "${cur.name}".`; })} />
+                <p className="text-xs text-gray-500">{types.filter((t) => !t.category_ids.length).length} part types have no category, so they also show here. See All part types.</p>
+              </>
+            ) : (
+              <>
+                <p className="text-xs text-gray-500">To add a type to one category, pick the category on the left first.</p>
+                <input className={inputCls + " w-full"} placeholder="Find a part type" value={tq} onChange={(e) => setTq(e.target.value)} />
+              </>
             )}
-          </tbody>
-        </table>
+            <ul className="divide-y divide-gray-100">
+              {list.map((t) => <TypeRow key={t.id} t={t} types={types} cats={all} here={cur?.id ?? null} path={path} busy={busy} run={run} />)}
+            </ul>
+            {!list.length && <p className="text-sm text-gray-500">No part types here yet.</p>}
+          </div>
+        </div>
       </div>
     </div>
   );

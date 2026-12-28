@@ -21,7 +21,7 @@ type Status = "loading" | "signedout" | "forbidden" | "error" | "ok" | "mfa" | "
 // Items without `any` are for owners and admins only.
 const NAV: { href: string; label: string; exact?: boolean; any?: string[]; match?: string[] }[] = [
   { href: "/admin", label: "Dashboard", exact: true, any: ["products.view", "fitment.view"] },
-  { href: "/admin/products", label: "Products", any: ["products.view", "fitment.view"], match: ["/admin/products", "/admin/part-types"] },
+  { href: "/admin/products", label: "Products", any: ["products.view", "fitment.view"] },
   {
     href: "/admin/inventory",
     label: "Inventory",
@@ -30,6 +30,7 @@ const NAV: { href: string; label: string; exact?: boolean; any?: string[]; match
   { href: "/admin/purchase-orders", label: "Purchase orders", any: ["inventory.purchase"] },
   { href: "/admin/distributors", label: "Distributors", any: ["inventory.purchase"], match: ["/admin/distributors", "/admin/supplier"] },
   { href: "/admin/models", label: "Fitment", match: ["/admin/models", "/admin/fitment"] },
+  { href: "/admin/categories", label: "Categories", any: ["products.view"], match: ["/admin/categories", "/admin/part-types"] },
   { href: "/admin/ebay-listings", label: "Sales channels", match: ["/admin/ebay-listings", "/admin/ebay-edit", "/admin/ebay-sales", "/admin/ebay-stores", "/admin/ebay-connect", "/admin/ebay-photos", "/admin/ebay-compat", "/admin/ebay-import", "/admin/merge-link", "/admin/cleanup", "/admin/ebay-new", "/admin/availability", "/admin/ebay-copy", "/admin/ebay-batch", "/admin/dropship", "/admin/ebay-inventory-labels", "/admin/amazon-"] },
   { href: "/admin/analytics", label: "Analytics" },
   { href: "/admin/quickbooks", label: "QuickBooks" },
