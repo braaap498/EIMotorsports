@@ -189,6 +189,7 @@ export default function CategoriesPage() {
   const [sel, setSel] = useState<number | null>(null); // null: the all part types view
   const [q, setQ] = useState("");
   const [tq, setTq] = useState("");
+  const [closed, setClosed] = useState<number[]>([]); // collapsed top-level categories
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ kind: "error" | "success"; text: string } | null>(null);
 
@@ -237,7 +238,8 @@ export default function CategoriesPage() {
     return false;
   };
   const find = q.trim().toLowerCase();
-  const shown = tree.filter(({ c }) => !find || path(c.id).toLowerCase().includes(find));
+  // A search looks everywhere, collapsed or not.
+  const shown = tree.filter(({ c }) => (find ? path(c.id).toLowerCase().includes(find) : !closed.some((id) => id !== c.id && under(c.id, id))));
   const list = cur ? types.filter((t) => t.category_ids.includes(cur.id)) : types.filter((t) => t.name.toLowerCase().includes(tq.trim().toLowerCase()));
   const row = (on: boolean) => `block w-full rounded px-2 py-1 text-left text-sm ${on ? "bg-gray-900 text-white" : "hover:bg-gray-100"}`;
 
@@ -254,10 +256,18 @@ export default function CategoriesPage() {
           <input className={inputCls + " w-full"} placeholder="Find a category" value={q} onChange={(e) => setQ(e.target.value)} />
           <div className="max-h-[70vh] overflow-y-auto">
             {shown.map(({ c, depth }) => (
-              <button key={c.id} type="button" className={row(sel === c.id) + (depth === 0 ? " font-semibold" : "")}
-                style={{ paddingLeft: `${0.5 + (find ? 0 : depth)}rem` }} onClick={() => setSel(c.id)}>
-                {find ? path(c.id) : c.name} <span className="text-xs opacity-60">{c.products}</span>
-              </button>
+              <div key={c.id} className="flex items-center">
+                {!find && depth === 0 && c.children > 0 ? (
+                  <button type="button" className="w-6 shrink-0 text-xs text-gray-500" aria-expanded={!closed.includes(c.id)} aria-label={`Show or hide ${c.name}`}
+                    onClick={() => setClosed((x) => (x.includes(c.id) ? x.filter((id) => id !== c.id) : [...x, c.id]))}>
+                    {closed.includes(c.id) ? "▶" : "▼"}
+                  </button>
+                ) : <span className="w-6 shrink-0" />}
+                <button type="button" className={row(sel === c.id) + (depth === 0 ? " font-semibold" : "")}
+                  style={{ paddingLeft: `${0.5 + (find ? 0 : depth)}rem` }} onClick={() => setSel(c.id)}>
+                  {find ? path(c.id) : c.name} <span className="text-xs opacity-60">{c.products}</span>
+                </button>
+              </div>
             ))}
           </div>
         </div>
