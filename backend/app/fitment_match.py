@@ -208,16 +208,34 @@ def _tidy_make(name: str, known_names: dict[str, str]) -> str:
     return name
 
 
+def _add_note(line: str, last, warnings: list[str]) -> None:
+    """Put an "Application Note: Front" line on the model line above it. last is (notes by year, years) or None."""
+    note = " ".join(_APPLICATION_LINE.match(line).group(1).split())[:200]
+    if last is None:
+        warnings.append(f"Ignored \"{line}\": there is no model above it.")
+        return
+    for year in last[1]:
+        have = last[0].setdefault(year, []) if note else []
+        if note and note not in have:
+            have.append(note)
+
+
 def _parse_range_paste(lines: list[str], known: set[str], known_names: dict[str, str]) -> Optional[dict]:
     """Parse the one-line-per-model format. Returns None when the text is not in that format."""
     body = [ln for ln in lines if not re.match(r"(?i)^notes?\s*[:\-]", ln)]
-    hits = [_RANGE_LINE.match(ln) for ln in body]
-    if not body or sum(1 for h in hits if h) * 2 < len(body):
+    hits = [_RANGE_LINE.match(ln) for ln in body if not _APPLICATION_LINE.match(ln)]
+    if not hits or sum(1 for h in hits if h) * 2 < len(hits):
         return None
     makes: dict[str, dict] = {}
     order: list[str] = []
     warnings: list[str] = []
-    for ln, h in zip(body, hits):
+    notes: dict[tuple, dict] = {}
+    last = None
+    for ln in body:
+        if _APPLICATION_LINE.match(ln):
+            _add_note(ln, last, warnings)
+            continue
+        h, last = _RANGE_LINE.match(ln), None
         if not h:
             warnings.append(f"Ignored \"{ln}\": no year range at the end.")
             continue
@@ -236,10 +254,11 @@ def _parse_range_paste(lines: list[str], known: set[str], known_names: dict[str,
         if _norm(make) not in order:
             order.append(_norm(make))
         mk["models"].setdefault(model, set()).update(range(a, b + 1))
+        last = (notes.setdefault((_norm(make), model), {}), range(a, b + 1))
     out = []
     for key in order:
         mk = makes[key]
-        models = [{"model": name, "years": sorted(ys)} for name, ys in mk["models"].items()]
+        models = [{"model": name, "years": sorted(ys), "notes": notes.get((key, name), {})} for name, ys in mk["models"].items()]
         models.sort(key=lambda m: m["model"].lower())
         out.append({"make": mk["make"], "models": models})
     return {"makes": out, "warnings": warnings[:50]}
@@ -255,15 +274,22 @@ def _parse_table_paste(text: str, known: set[str], known_names: dict[str, str]) 
     head = [ln for ln in lines if re.fullmatch(r"(?i)year\s+make\s+model", ln)]
     body = [ln for ln in lines if ln not in head and not re.match(r"(?i)^notes?\s*[:\-]", ln)]
     rows, bad = [], []
+    noted, last = [], None  # application note lines, each with the row above it
     for ln in body:
+        if _APPLICATION_LINE.match(ln):
+            noted.append((ln, last))
+            continue
+        last = None
         cells = [re.sub(r"\s+", " ", c).strip() for c in ln.split("\t") if c.strip()]
         if len(cells) >= 3 and _is_year_line(cells[0]):
             rows.append((int(cells[0]), cells[1], cells[2]))
+            last = rows[-1]
             continue
         m = re.match(r"^((?:19|20)\d{2})\s+(.+)$", re.sub(r"\s+", " ", ln))
         make, model = _split_make(m.group(2), known) if m else ("", "")
         if model and (head or _norm(make) in known) and _is_year_line(m.group(1)):
             rows.append((int(m.group(1)), make, model))
+            last = rows[-1]
         else:
             bad.append(ln)
     if not rows or len(rows) < len(bad):
@@ -273,12 +299,20 @@ def _parse_table_paste(text: str, known: set[str], known_names: dict[str, str]) 
         make = _tidy_make(make_raw, known_names)
         mk = makes.setdefault(_norm(make), {"make": make, "models": {}})
         mk["models"].setdefault(model, set()).add(year)
+    notes: dict[tuple, dict] = {}
+    warnings = [f"Ignored \"{ln}\": not a year, make and model." for ln in bad]
+    for ln, row in noted:
+        above = None
+        if row:
+            key = (_norm(_tidy_make(row[1], known_names)), row[2])
+            above = (notes.setdefault(key, {}), [row[0]])
+        _add_note(ln, above, warnings)
     out = []
-    for mk in makes.values():
-        models = [{"model": name, "years": sorted(ys)} for name, ys in mk["models"].items()]
+    for make_key, mk in makes.items():
+        models = [{"model": name, "years": sorted(ys), "notes": notes.get((make_key, name), {})} for name, ys in mk["models"].items()]
         models.sort(key=lambda m: m["model"].lower())
         out.append({"make": mk["make"], "models": models})
-    return {"makes": out, "warnings": [f"Ignored \"{ln}\": not a year, make and model." for ln in bad][:50]}
+    return {"makes": out, "warnings": warnings[:50]}
 
 
 # One line per model-year with its serial number:   "2010 CF8 GREEN (S2010CFH1EUSG) - Piston And Crankshaft"
@@ -288,12 +322,17 @@ _SERIAL_LINE = re.compile(r"^(?P<year>(?:19|20)\d{2})\s+(?P<model>.+?)\s*\((?P<s
 def _parse_serial_paste(lines: list[str], known: set[str], known_names: dict[str, str]) -> Optional[dict]:
     """Parse the serial number format, under a line with the make. Returns None when the text is not in that format."""
     hits = [_SERIAL_LINE.match(ln) for ln in lines]
-    if not any(hits) or sum(1 for h in hits if h) * 2 < len(lines) - 3:   # a few heading lines are fine
+    if not any(hits) or sum(1 for h in hits if h) * 2 < sum(1 for ln in lines if not _APPLICATION_LINE.match(ln)) - 3:   # a few heading lines are fine
         return None
     make = None
     makes: dict[str, dict] = {}
     warnings: list[str] = []
+    last = None
     for ln, h in zip(lines, hits):
+        if _APPLICATION_LINE.match(ln):
+            _add_note(ln, last, warnings)
+            continue
+        last = None
         if not h:
             key = _norm(_ALIASES.get(ln.lower(), ln))
             if key in known:
@@ -306,8 +345,9 @@ def _parse_serial_paste(lines: list[str], known: set[str], known_names: dict[str
             continue
         mk = makes.setdefault(_norm(make), {"make": make, "models": {}})
         name, year, serial = h.group("model").strip(), int(h.group("year")), h.group("serial").upper()
-        mo = mk["models"].setdefault(_norm(name), {"model": name, "years": set(), "serials": {}})
+        mo = mk["models"].setdefault(_norm(name), {"model": name, "years": set(), "serials": {}, "notes": {}})
         mo["years"].add(year)
+        last = (mo["notes"], [year])
         if mo["serials"].setdefault(year, serial) != serial:
             warnings.append(f"{year} {name} is listed with two serial numbers; {mo['serials'][year]} is used, not {serial}.")
     out = [{"make": mk["make"], "models": [{**m, "years": sorted(m["years"])} for m in mk["models"].values()]}
@@ -369,9 +409,6 @@ def parse_fitment_paste(text: str, extra_makes: Optional[list[str]] = None) -> d
     known = {_norm(m) for m in KNOWN_MAKES} | {_norm(m) for m in (extra_makes or [])}
     known.discard("")
     known_names = {_norm(m): m for m in list(KNOWN_MAKES) + list(extra_makes or [])}
-    by_application = _parse_application_paste(lines, known, known_names)
-    if by_application is not None:
-        return by_application
     by_serial = _parse_serial_paste(lines, known, known_names)
     if by_serial is not None:
         return by_serial
@@ -381,6 +418,9 @@ def parse_fitment_paste(text: str, extra_makes: Optional[list[str]] = None) -> d
     by_range = _parse_range_paste(lines, known, known_names)
     if by_range is not None:
         return by_range
+    by_application = _parse_application_paste(lines, known, known_names)
+    if by_application is not None:
+        return by_application
     years_at = [_is_year_line(ln) for ln in lines]
     # direction of the years inside a make: newest first (the usual) or oldest first
     down = up = 0

@@ -302,7 +302,7 @@ export default function FitmentResearchPage() {
             </div>
           </div>
         </div>
-        <textarea className={inputCls + " h-96 w-full font-mono text-xs"} placeholder={"BMW\n2019\nF750GS\n2009\nG650GS\n\nOR\n\nHONDA Rancher 420 2x4 2009 - 2026\nHONDA Rancher 420 4x4 EPS 2020 - 2024\nHONDA Rancher 420 AT 4x4 IRS 2009 - 2014\n\nOR\n\nYear\tMake\tModel\n2006\tYamaha\tBlaster 200\n2006\tYamaha\tBlaster 200 Special Edition\n2005\tYamaha\tBlaster 200\n\nOR\n\nArtic Cat\n2010 CF8 GREEN (S2010CFH1EUSG) - Piston And Crankshaft\n2010 CF8 LE BLACK (S2010CFHLEUSB) - Piston And Crankshaft\n2010 CF8 SNO PRO WHITE (S2010CFHSPUSW) - Piston And Crankshaft"}
+        <textarea className={inputCls + " h-96 w-full font-mono text-xs"} placeholder={"BMW\n2019\nF750GS\nApplication Note: Front\n2009\nG650GS\n\nOR\n\nHONDA Rancher 420 2x4 2009 - 2026\nApplication Note: Front\nHONDA Rancher 420 4x4 EPS 2020 - 2024\nHONDA Rancher 420 AT 4x4 IRS 2009 - 2014\n\nOR\n\nYear\tMake\tModel\n2006\tYamaha\tBlaster 200\nApplication Note: Front\n2006\tYamaha\tBlaster 200 Special Edition\n2005\tYamaha\tBlaster 200\n\nOR\n\nArtic Cat\n2010 CF8 GREEN (S2010CFH1EUSG) - Piston And Crankshaft\nApplication Note: Front\n2010 CF8 LE BLACK (S2010CFHLEUSB) - Piston And Crankshaft\n2010 CF8 SNO PRO WHITE (S2010CFHSPUSW) - Piston And Crankshaft"}
           value={pasted} onChange={(e) => { setPasted(e.target.value); setPreview(null); }} />
         <div className="flex flex-wrap items-center gap-2">
           <label className="text-sm text-gray-600">New models go under type</label>
