@@ -3,6 +3,7 @@ from datetime import date
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -100,3 +101,71 @@ def order_history(
         "total": rows[0]["total_rows"] if rows else 0,
         "items": [{**{k: v for k, v in r.items() if k not in ("total_rows", "job_key", "drop_line", "own_line")}, "address": address_text(r["address"])} for r in rows],
     }
+
+
+# ---- one customer's marketplace orders, matched on name AND street AND ZIP ----
+
+_SHORT = {"street": "st", "road": "rd", "avenue": "ave", "drive": "dr", "lane": "ln", "court": "ct", "boulevard": "blvd",
+          "circle": "cir", "highway": "hwy", "place": "pl", "apartment": "apt", "north": "n", "south": "s", "east": "e", "west": "w"}
+
+
+def _plain(s) -> str:
+    words = "".join(c if c.isalnum() else " " for c in str(s or "").lower()).split()
+    return " ".join(_SHORT.get(w, w) for w in words)
+
+
+def customer_key(name, address: Optional[dict]) -> Optional[str]:
+    a = address or {}
+    parts = [_plain(name), _plain(f"{a.get('line1') or ''} {a.get('line2') or ''}"), str(a.get("zip") or "").strip()[:5].lower()]
+    return "|".join(parts) if all(parts) else None
+
+
+def _ensure_removed(db: Session) -> None:
+    db.execute(text("create table if not exists order_history_removed (customer_key text not null, channel text not null, "
+                    "ref text not null, removed_at timestamptz not null default now(), primary key (customer_key, channel, ref))"))
+    db.execute(text("alter table order_history_removed enable row level security"))  # not readable through the public API
+    db.commit()
+
+
+# Amazon is not here: no buyer name or street is saved for it, so it cannot be matched.
+_MARKET = f"select * from ({WEB} and false union all {EBAY}) x"
+
+
+@router.get("/customer")
+@needs("inventory.ship")
+def customer_history(channel: str, ref: str, db: Session = Depends(get_db)):
+    _ensure_removed(db)
+    params = {"web": WEB_PREFIX, "ch": channel, "ref": ref}
+    first = db.execute(text(f"{_MARKET} where channel = :ch and ref = :ref limit 1"), params).mappings().first()
+    key = customer_key(first["buyer"], first["address"]) if first else None
+    if not key:
+        return {"key": None, "items": []}
+    params["zip"] = key.rsplit("|", 1)[1]
+    rows = db.execute(text(f"{_MARKET} where lower(left(address->>'zip', 5)) = :zip order by at desc nulls last"), params).mappings().all()
+    removed = {(r.channel, r.ref) for r in db.execute(text("select channel, ref from order_history_removed where customer_key = :k"), {"k": key})}
+    return {
+        "key": key,
+        "name": first["buyer"],
+        "address": address_text(first["address"]),
+        "items": [{"channel": r["channel"], "ref": r["ref"], "at": r["at"], "total": r["total"], "items": r["items"],
+                   "removed": (r["channel"], r["ref"]) in removed}
+                  for r in rows if customer_key(r["buyer"], r["address"]) == key],
+    }
+
+
+class RemovedIn(BaseModel):
+    key: str
+    channel: str
+    ref: str
+    removed: bool
+
+
+@router.post("/customer/remove")
+@needs("inventory.ship")
+def set_removed(body: RemovedIn, db: Session = Depends(get_db)):
+    _ensure_removed(db)
+    sql = ("insert into order_history_removed (customer_key, channel, ref) values (:key, :channel, :ref) on conflict do nothing"
+           if body.removed else "delete from order_history_removed where customer_key = :key and channel = :channel and ref = :ref")
+    db.execute(text(sql), body.model_dump(exclude={"removed"}))
+    db.commit()
+    return {"ok": True}

@@ -3,6 +3,7 @@
 import { Fragment, useEffect, useState } from "react";
 import { api, errMsg } from "../../../lib/adminApi";
 import { Notice, btn2Cls, inputCls } from "../../../components/admin/ui";
+import CustomerHistory from "../../../components/admin/CustomerHistory";
 
 type Order = {
   channel: string; ref: string; store: string | null; at: string | null; state: string; fulfillment: string; total: number | string | null;
@@ -16,6 +17,7 @@ export default function CustomerOrdersPage() {
   const [data, setData] = useState<{ total: number; items: Order[] } | null>(null);
   const [open, setOpen] = useState("");
   const [error, setError] = useState("");
+  const [customer, setCustomer] = useState<{ channel: string; ref: string } | null>(null);
   const set = (k: keyof typeof f, v: string) => { setF({ ...f, [k]: v }); setPage(1); };
 
   useEffect(() => {
@@ -47,6 +49,7 @@ export default function CustomerOrdersPage() {
         <label className="text-xs">From <input type="date" className={inputCls + " !w-auto"} value={f.start} onChange={(e) => set("start", e.target.value)} /></label>
         <label className="text-xs">To <input type="date" className={inputCls + " !w-auto"} value={f.end} onChange={(e) => set("end", e.target.value)} /></label>
       </div>
+      {customer && <CustomerHistory channel={customer.channel} orderRef={customer.ref} onClose={() => setCustomer(null)} />}
       {error && <Notice kind="error">{error}</Notice>}
       <p className="text-xs text-gray-500">{data ? `${data.total} orders. Click one for details.` : "Loading…"}</p>
       <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
@@ -74,6 +77,11 @@ export default function CustomerOrdersPage() {
                         <p>{[o.buyer, o.contact].filter(Boolean).join(" · ")}</p>
                         <p>{o.address || "No address on file"}</p>
                         <p>Tracking: {o.tracking || "none"}</p>
+                        {o.channel === "eBay" && (
+                          <button type="button" className={btn2Cls} onClick={() => { setCustomer({ channel: o.channel, ref: o.ref }); window.scrollTo({ top: 0, behavior: "smooth" }); }}>
+                            This customer’s history
+                          </button>
+                        )}
                         <ul className="list-disc pl-5">
                           {o.items?.map((i, n) => <li key={n}>{i.qty} × {i.title} <span className="text-gray-500">{[i.sku, i.item].filter(Boolean).join(" · ")}</span></li>)}
                         </ul>
