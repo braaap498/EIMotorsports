@@ -50,6 +50,7 @@ from app.ebay_sales import ship_router as ebay_ship_router
 from app.ebay_sales import start_background as start_ebay_sales
 from app.admin_ebay_photos import router as admin_ebay_photos_router
 from app.admin_inventory import router as admin_inventory_router
+from app.order_history import router as order_history_router
 from app.alternatives import ensure_tables as ensure_alternatives_tables
 from app.alternatives import router as alternatives_router
 from app.admin_photos import ensure_columns as ensure_photo_columns
@@ -180,6 +181,7 @@ admin_router.include_router(admin_ebay_fitment_router)
 admin_router.include_router(admin_ebay_import_router)
 admin_router.include_router(admin_quickbooks_router)
 admin_router.include_router(admin_inventory_router)
+admin_router.include_router(order_history_router)
 admin_router.include_router(alternatives_router)
 admin_router.include_router(order_activity_router)
 admin_router.include_router(warehouse_stock_router)

@@ -27,7 +27,7 @@ const NAV: { href: string; label: string; exact?: boolean; any?: string[]; match
     label: "Inventory",
     any: ["inventory.receive", "inventory.ship", "inventory.barcodes", "inventory.adjust"],
   },
-  { href: "/admin/purchase-orders", label: "Purchase orders", any: ["inventory.purchase"] },
+  { href: "/admin/orders", label: "Orders", any: ["inventory.ship", "inventory.purchase"], match: ["/admin/orders", "/admin/purchase-orders"] },
   { href: "/admin/distributors", label: "Distributors", any: ["inventory.purchase"], match: ["/admin/distributors", "/admin/supplier"] },
   { href: "/admin/models", label: "Fitment", match: ["/admin/models", "/admin/fitment"] },
   { href: "/admin/categories", label: "Categories", any: ["products.view"], match: ["/admin/categories", "/admin/part-types"] },
@@ -44,6 +44,12 @@ type Tab = { href: string; label: string; match?: string[] };
 
 // A tab is lit when the page is its own address or one of the extra addresses it covers.
 const tabOn = (t: Tab, path: string) => (t.match ?? [t.href]).some((m) => path.startsWith(m));
+
+// Sub-pages under the Orders button. Each has its own permission.
+const ORDER_TABS = [
+  { href: "/admin/orders", label: "Customer orders", any: ["inventory.ship"] },
+  { href: "/admin/purchase-orders", label: "Purchase orders", any: ["inventory.purchase"] },
+];
 
 // Sub-pages shown as tabs under the Fitment button.
 const FITMENT_TABS: Tab[] = [
@@ -102,11 +108,11 @@ const MENU_KEY = "adminFromMenu";
 
 function pageName(full: string): string {
   const path = full.split("?")[0].replace(/\/+$/, "");
-  const exact = [...NAV, ...EBAY_TABS, ...NEW_LISTING_TABS, ...AMAZON_TABS, ...STORE_API_TABS, ...FITMENT_TABS].find((n) => n.href === path);
+  const exact = [...NAV, ...EBAY_TABS, ...NEW_LISTING_TABS, ...AMAZON_TABS, ...STORE_API_TABS, ...FITMENT_TABS, ...ORDER_TABS].find((n) => n.href === path);
   if (exact) return exact.label;
   if (/^\/admin\/products\/new$/.test(path)) return "New product";
   if (/^\/admin\/products\/[^/]+$/.test(path)) return "Product";
-  const parent = [...NAV, ...EBAY_TABS, ...NEW_LISTING_TABS, ...AMAZON_TABS, ...STORE_API_TABS, ...FITMENT_TABS]
+  const parent = [...NAV, ...EBAY_TABS, ...NEW_LISTING_TABS, ...AMAZON_TABS, ...STORE_API_TABS, ...FITMENT_TABS, ...ORDER_TABS]
     .filter((n) => n.href !== "/admin" && path.startsWith(n.href + "/"))
     .sort((a, b) => b.href.length - a.href.length)[0];
   return parent ? parent.label : "the previous page";
@@ -358,6 +364,7 @@ export default function AdminShell({ children }: { children: ReactNode }) {
   }
 
   const navItems = NAV.filter((n) => isAdmin || (n.any ?? []).some((k) => permissions.includes(k)));
+  const orderTabs = ORDER_TABS.filter((t) => isAdmin || t.any.some((k) => permissions.includes(k)));
   // An employee whose account has no permissions yet can sign in but sees nothing to do.
   const nothingGranted = !isAdmin && navItems.length === 0;
   // Typing an admin-only address into the browser: say so instead of showing a page full of errors.
@@ -372,7 +379,7 @@ export default function AdminShell({ children }: { children: ReactNode }) {
       <aside className="border-b border-gray-200 bg-white md:sticky md:top-0 md:flex md:h-screen md:w-56 md:shrink-0 md:flex-col md:self-start md:overflow-y-auto md:border-b-0 md:border-r">
         <div className="px-4 py-4 text-sm font-bold uppercase tracking-wide">E&amp;I Admin</div>
         <nav className="flex gap-1 overflow-x-auto px-2 pb-2 md:flex-col md:pb-0">
-          {navItems.map((n) => {
+          {navItems.map((n) => (n.label === "Orders" && orderTabs[0] ? { ...n, href: orderTabs[0].href } : n)).map((n) => {
             const active = isActive(n, pathname);
             return (
               <Link
@@ -435,7 +442,7 @@ export default function AdminShell({ children }: { children: ReactNode }) {
                   ← Back to {pageName(backTo)}
                 </button>
               )}
-              {[{ title: "Fitment", tabs: FITMENT_TABS }].map(
+              {[{ title: "Fitment", tabs: FITMENT_TABS }, { title: "Orders", tabs: orderTabs as Tab[] }].map(
                 (g) =>
                   g.tabs.some((t) => tabOn(t, pathname)) && (
                     <div key={g.title}>
