@@ -5,13 +5,13 @@ import { api, errMsg } from "../../../lib/adminApi";
 import { Notice, btn2Cls, inputCls } from "../../../components/admin/ui";
 
 type Order = {
-  channel: string; ref: string; store: string | null; at: string | null; state: string; total: number | string | null;
+  channel: string; ref: string; store: string | null; at: string | null; state: string; fulfillment: string; total: number | string | null;
   buyer: string | null; contact: string | null; address: string; tracking: string | null;
   items: { qty: number; title: string | null; sku: string | null; item?: string | null }[] | null;
 };
 
 export default function CustomerOrdersPage() {
-  const [f, setF] = useState({ q: "", channel: "", state: "", start: "", end: "" });
+  const [f, setF] = useState({ q: "", channel: "", state: "", fulfillment: "", start: "", end: "" });
   const [page, setPage] = useState(1);
   const [data, setData] = useState<{ total: number; items: Order[] } | null>(null);
   const [open, setOpen] = useState("");
@@ -30,7 +30,7 @@ export default function CustomerOrdersPage() {
     return () => { live = false; clearTimeout(timer); };
   }, [f, page]);
 
-  const pick = (k: "channel" | "state", all: string, values: string[]) => (
+  const pick = (k: "channel" | "state" | "fulfillment", all: string, values: string[]) => (
     <select className={inputCls + " !w-auto"} value={f[k]} aria-label={all} onChange={(e) => set(k, e.target.value)}>
       <option value="">{all}</option>
       {values.map((v) => <option key={v} value={v}>{v}</option>)}
@@ -43,6 +43,7 @@ export default function CustomerOrdersPage() {
         <input className={inputCls + " !w-96 max-w-full"} placeholder="Buyer, email, address, order #, SKU, tracking" value={f.q} onChange={(e) => set("q", e.target.value)} />
         {pick("channel", "All channels", ["Website", "eBay", "Amazon"])}
         {pick("state", "Any status", ["open", "shipped", "cancelled"])}
+        {pick("fulfillment", "Any fulfillment", ["drop ship", "EI"])}
         <label className="text-xs">From <input type="date" className={inputCls + " !w-auto"} value={f.start} onChange={(e) => set("start", e.target.value)} /></label>
         <label className="text-xs">To <input type="date" className={inputCls + " !w-auto"} value={f.end} onChange={(e) => set("end", e.target.value)} /></label>
       </div>
@@ -51,7 +52,7 @@ export default function CustomerOrdersPage() {
       <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
         <table className="w-full text-sm">
           <thead className="text-left text-xs uppercase text-gray-500">
-            <tr>{["Date", "Channel", "Order", "Buyer", "Status", "Total"].map((h) => <th key={h} className="p-2">{h}</th>)}</tr>
+            <tr>{["Date", "Channel", "Order", "Buyer", "Fulfilled by", "Status", "Total"].map((h) => <th key={h} className="p-2">{h}</th>)}</tr>
           </thead>
           <tbody>
             {data?.items.map((o) => {
@@ -63,12 +64,13 @@ export default function CustomerOrdersPage() {
                     <td className="p-2">{o.channel}{o.store ? ` (${o.store})` : ""}</td>
                     <td className="p-2"><button type="button" className="underline" aria-expanded={open === key}>{o.ref}</button></td>
                     <td className="p-2">{o.buyer || o.contact || "—"}</td>
+                    <td className="p-2">{o.fulfillment === "both" ? "EI + drop ship" : o.fulfillment}</td>
                     <td className="p-2">{o.state}</td>
                     <td className="p-2">{o.total === null ? "" : `$${Number(o.total).toFixed(2)}`}</td>
                   </tr>
                   {open === key && (
                     <tr className="bg-gray-50">
-                      <td colSpan={6} className="space-y-1 p-3">
+                      <td colSpan={7} className="space-y-1 p-3">
                         <p>{[o.buyer, o.contact].filter(Boolean).join(" · ")}</p>
                         <p>{o.address || "No address on file"}</p>
                         <p>Tracking: {o.tracking || "none"}</p>
